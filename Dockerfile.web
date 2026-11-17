@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Painel web (apps/web) para rodar no Dokploy em vez da Vercel.
+# Contexto de build: raiz do repositório.
+
 FROM node:22-bookworm-slim AS base
 WORKDIR /app
 ENV PNPM_HOME="/pnpm"
@@ -10,6 +12,7 @@ RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
 FROM base AS build
 COPY . .
 RUN rm -rf .git
+# Valores públicos embutidos no build (algumas páginas são pré-renderizadas).
 ARG NEXT_PUBLIC_API_URL
 ARG BRAND_NAME
 ARG BRAND_LOGO_URL
@@ -23,6 +26,73 @@ ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
 RUN --mount=type=cache,id=wpptrack-web-pnpm-store,target=/pnpm/store,sharing=locked \
     pnpm config set store-dir /pnpm/store \
  && pnpm install --frozen-lockfile --filter "@wpptrack/web..."
+# Tema SIGNA: troca o verde do tema por azul antes do build (só CSS).
+RUN find apps/web/src -name '*.css' -exec sed -i \
+    -e 's/rgba(66, *240, *168/rgba(110, 155, 255/g' \
+    -e 's/rgba(63, *229, *175/rgba(110, 155, 255/g' \
+    -e 's/rgba(18, *184, *132/rgba(77, 127, 224/g' \
+    -e 's/rgba(14, *140, *122/rgba(47, 79, 145/g' \
+    -e 's/#42f0a8/#6e9bff/gI' \
+    -e 's/#5af5b6/#8db2ff/gI' \
+    -e 's/#17c883/#4d7fe0/gI' \
+    -e 's/#0e8c7a/#2f4f91/gI' \
+    -e 's/#03110d/#030a1a/gI' \
+    -e 's/#050807/#05070c/gI' \
+    -e 's/#08110f/#080d18/gI' \
+    -e 's/#0c1715/#0c1322/gI' \
+    -e 's/#111d1a/#111a2c/gI' \
+    -e 's/#1a2925/#1a2539/gI' \
+    -e 's/#273a35/#27344b/gI' \
+    -e 's/#111715/#11151f/gI' \
+    -e 's/#bfd0ca/#c3cde0/gI' \
+    -e 's/#71817b/#747f93/gI' \
+    -e 's/#f4fbf8/#f4f7fb/gI' \
+    -e 's/rgba(5, *8, *7,/rgba(5, 7, 12,/g' \
+    -e 's/rgba(3, *8, *7,/rgba(3, 6, 12,/g' \
+    -e 's/rgba(4, *9, *8,/rgba(4, 7, 13,/g' \
+    -e 's/rgba(2, *7, *6,/rgba(2, 5, 10,/g' \
+    -e 's/rgba(17, *29, *26,/rgba(17, 26, 44,/g' \
+    -e 's/rgba(12, *23, *21,/rgba(12, 19, 34,/g' \
+    -e 's/rgba(26, *41, *37,/rgba(26, 37, 57,/g' \
+    -e 's/rgba(5, *13, *11,/rgba(5, 10, 20,/g' \
+    -e 's/rgba(4, *18, *14,/rgba(4, 12, 26,/g' \
+    -e 's/rgba(4, *15, *12,/rgba(4, 10, 22,/g' \
+    -e 's/rgba(4, *14, *12,/rgba(4, 10, 21,/g' \
+    -e 's/rgba(19, *41, *35,/rgba(19, 32, 58,/g' \
+    -e 's/rgba(15, *20, *19,/rgba(15, 18, 26,/g' \
+    -e 's/rgba(11, *31, *27,/rgba(11, 24, 48,/g' \
+    -e 's/rgba(10, *14, *13,/rgba(10, 12, 19,/g' \
+    -e 's/rgba(13, *18, *17,/rgba(13, 16, 24,/g' \
+    -e 's/rgba(142, *173, *164,/rgba(150, 165, 190,/g' \
+    -e 's/rgba(190, *226, *215,/rgba(200, 214, 235,/g' \
+    -e 's/rgba(244, *251, *248,/rgba(244, 247, 251,/g' \
+    -e 's/rgba(23, *200, *131/rgba(77, 127, 224/g' \
+    -e 's/#35e6a6/#6e9bff/gI' \
+    -e 's/#bfffe3/#d6e3ff/gI' \
+    -e 's/#03130d/#030a1a/gI' \
+    -e 's/#93a69f/#9aa4b8/gI' \
+    -e 's/rgba(127, *166, *156/rgba(140, 155, 185/g' \
+    -e 's/rgba(150, *175, *166/rgba(160, 172, 195/g' \
+    -e 's/rgba(100, *128, *120/rgba(105, 118, 145/g' \
+    -e 's/rgba(20, *39, *33,/rgba(20, 30, 50,/g' \
+    -e 's/rgba(6, *22, *19,/rgba(6, 14, 30,/g' \
+    -e 's/rgba(7, *27, *23,/rgba(7, 18, 36,/g' \
+    {} +
+# Texto SIGNA da tela de login (foco no valor para o cliente).
+RUN sed -i \
+    -e 's|Telemetria de conversões|Rastreamento de vendas pelo WhatsApp|' \
+    -e 's|<h1 id="login-title">Entrar no {brand.name}</h1>|<h1 id="login-title">Saiba quais anúncios trazem clientes</h1>|' \
+    -e 's|Acesse o painel para acompanhar leads, campanhas, eventos Pixel e|Cada conversa que chega no seu WhatsApp é ligada ao anúncio que a gerou. Você vê quanto investiu, quantos clientes chegaram e quanto voltou em vendas, tudo num só lugar.|' \
+    -e '/diagnósticos da sua operação em uma única tela de controle\./d' \
+    -e 's|>Leads rastreados<|>Do anúncio ao WhatsApp<|' \
+    -e 's|>Atribuição por origem<|>Cada conversa com origem<|' \
+    -e 's|>Campanhas Meta<|>Investimento × retorno<|' \
+    -e 's|>Funil por campanha<|>Quanto cada campanha vendeu<|' \
+    -e 's|>Eventos Pixel<|>Meta mais inteligente<|' \
+    -e 's|>Envio server-side<|>Anúncios otimizados para vender<|' \
+    -e 's|>Diagnóstico<|>Tempo real<|' \
+    -e 's|>Logs auditáveis<|>Leads e vendas atualizados<|' \
+    apps/web/src/app/login/page.tsx
 RUN pnpm --filter @wpptrack/shared build
 RUN pnpm --filter @wpptrack/web build
 

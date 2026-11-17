@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1.7
+# Painel web (apps/web) para rodar no Dokploy em vez da Vercel.
+FROM node:22-bookworm-slim AS base
+WORKDIR /app
+ENV PNPM_HOME="/pnpm"
+ENV PATH="${PNPM_HOME}:${PATH}"
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN corepack enable && corepack prepare pnpm@9.15.0 --activate
+
+FROM base AS build
+COPY . .
+RUN rm -rf .git
+ARG NEXT_PUBLIC_API_URL
+ARG BRAND_NAME
+ARG BRAND_LOGO_URL
+ARG BRAND_FAVICON_URL
+ARG BRAND_PRIMARY_COLOR
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    BRAND_NAME=${BRAND_NAME} \
+    BRAND_LOGO_URL=${BRAND_LOGO_URL} \
+    BRAND_FAVICON_URL=${BRAND_FAVICON_URL} \
+    BRAND_PRIMARY_COLOR=${BRAND_PRIMARY_COLOR}
+RUN --mount=type=cache,id=wpptrack-web-pnpm-store,target=/pnpm/store,sharing=locked \
+    pnpm config set store-dir /pnpm/store \
+ && pnpm install --frozen-lockfile --filter "@wpptrack/web..."
+RUN pnpm --filter @wpptrack/shared build
+RUN pnpm --filter @wpptrack/web build
+
+FROM base AS runner
+ENV NODE_ENV=production
+COPY --from=build /app ./
+EXPOSE 3000
+WORKDIR /app/apps/web
+CMD ["node_modules/.bin/next", "start", "-p", "3000", "-H", "0.0.0.0"]

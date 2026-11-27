@@ -22,6 +22,8 @@ import {
   providerRuleCreateRequestKeySchema,
   structuredCatalogTestMessageInputSchema,
   structuredCatalogTestMessageResultSchema,
+  ghlPipelineOptionsSchema,
+  type GhlPipelineOptionsDto,
   type ProviderConversionAutomationAuditDto,
   type ProviderConversionAutomationPayloadDto,
   type ProviderConversionAutomationReprocessBatchResultDto,
@@ -33,6 +35,10 @@ import {
   type StructuredCatalogTestMessageResultDto,
 } from "@wpptrack/shared";
 import { revalidatePath } from "next/cache";
+import {
+  isObservationOnlyProvider,
+  observationOnlyCreatedMessage,
+} from "./webhook-view";
 import { licenseLockedMessageFor } from "../../../lib/license-locked-message";
 import {
   CONVERSION_RULES_OFF_FIX,
@@ -138,6 +144,11 @@ const curatedMessages: Readonly<Record<string, string>> = {
     "Este evento já tem uma regra de webhook; use a URL dela.",
   "Informe o valor fixo (ticket médio) para usar valor fixo":
     "Informe o valor fixo (ticket médio) para usar valor fixo.",
+  // XMAX CRM (mesmo modelo do Webhook / n8n).
+  "Este evento já tem uma regra da XMAX; use a URL dela":
+    "Este evento já tem uma regra da XMAX; use a URL dela.",
+  "A regra da XMAX usa sempre o valor fixo":
+    "A regra da XMAX usa sempre o valor fixo.",
   "A regra de webhook só recebe pela URL dela; para parar, pause a regra":
     "A regra de webhook só recebe pela URL dela; para parar, pause a regra.",
   "Conexao nao encontrada": "Conexão não encontrada.",
@@ -379,7 +390,8 @@ export async function createConversionRuleAction(
     // conexão que não foi enviada.
     const anchorChosenByApi =
       input.data.triggerType === "provider_automation" &&
-      input.data.automationSource === "webhook" &&
+      (input.data.automationSource === "webhook" ||
+        input.data.automationSource === "xmax") &&
       expectedConnectionId === null;
 
     if (
@@ -413,6 +425,9 @@ export async function createConversionRuleAction(
       message: createdRuleMessage(
         result.data.rule.mode,
         Boolean(result.data.webhookUrl),
+        isObservationOnlyProvider(
+          (input.data as { automationSource?: string }).automationSource,
+        ),
       ),
     };
   } catch (error) {
@@ -746,11 +761,14 @@ export async function reprocessBlockedExecutionsAction(
 function createdRuleMessage(
   mode: "observation" | "production",
   hasWebhookUrl: boolean,
+  observationOnly = false,
 ): string {
   const base =
     mode === "production"
       ? "Regra criada e enviando: cada conversão reconhecida vai para a Meta pelo destino de cada número."
-      : `Regra criada sem envio: o envio de conversões está desligado no servidor, ou esta integração ainda não pode enviar. Se for o envio desligado: ${CONVERSION_SENDING_OFF_FIX} Depois de resolver, use “Ativar envio” nesta regra.`;
+      : observationOnly
+        ? observationOnlyCreatedMessage
+        : `Regra criada sem envio: o envio de conversões está desligado no servidor, ou esta integração ainda não pode enviar. Se for o envio desligado: ${CONVERSION_SENDING_OFF_FIX} Depois de resolver, use “Ativar envio” nesta regra.`;
   return hasWebhookUrl
     ? `${base} Copie o endereço agora: ele não é exibido de novo.`
     : base;
@@ -1220,5 +1238,50 @@ export async function reprocessProviderConversionAutomationCallbacksAction(
       "Não foi possível reprocessar os eventos selecionados.",
       "Não deu para confirmar o reprocessamento. Atualize a lista para conferir.",
     );
+  }
+}
+
+export type GhlPipelinesActionResult =
+  | { ok: true; data: GhlPipelineOptionsDto }
+  | { ok: false; message: string };
+
+/**
+ * GoHighLevel (porte do SaaS #277): pipelines e etapas da localização da
+ * conexão, lidos com o token opcional da conexão. Sem token a resposta é uma
+ * lista vazia com tokenConfigured false.
+ */
+export async function loadGhlPipelinesAction(
+  connectionId: string,
+): Promise<GhlPipelinesActionResult> {
+  const generic =
+    "Não deu para carregar os pipelines agora. Tente de novo em instantes.";
+  if (
+    typeof connectionId !== "string" ||
+    !connectionId.trim() ||
+    connectionId.length > 255
+  ) {
+    return { ok: false, message: generic };
+  }
+  try {
+    const response = await serverApiFetch<unknown>(
+      `/integrations/inbound-webhooks/${encodeURIComponent(connectionId.trim())}/gohighlevel-pipelines`,
+    );
+    const parsed = ghlPipelineOptionsSchema.safeParse(response);
+    return parsed.success
+      ? { ok: true, data: parsed.data }
+      : { ok: false, message: generic };
+  } catch (error) {
+    if (apiStatus(error) === 401) {
+      return { ok: false, message: "Sua sessão expirou. Entre de novo para continuar." };
+    }
+    // 502 traz a mensagem da própria API em palavras simples (sem o token).
+    const message = (error as { message?: unknown } | null)?.message;
+    return {
+      ok: false,
+      message:
+        apiStatus(error) === 502 && typeof message === "string" && message.length < 300
+          ? message
+          : generic,
+    };
   }
 }

@@ -8,6 +8,7 @@ import {
   type ProviderConversionRuleOriginDto,
   type ProviderConversionRuleScopeDto,
   webhookEventNames,
+  xmaxEventNames,
 } from "@wpptrack/shared";
 import { phoneIdentityKey } from "../common/phone/phone-identity";
 import { isBridgedWhatsappProvider } from "../inbound-webhooks/bridged-whatsapp-providers";
@@ -40,8 +41,9 @@ import { isBridgedWhatsappProvider } from "../inbound-webhooks/bridged-whatsapp-
  *  - frase da equipe: umbler (observacao de mensagens), uazapi (fromMe=true
  *    no webhook Uazapi/uazapi_byo) e waha (message.any com fromMe=true no
  *    receptor da WAHA GoWS, mesma ponte da Uazapi);
- *  - frase do contato: umbler (o parser marca authorType "contact"); Uazapi
- *    so avalia mensagens da equipe; gupshup/data_crazy/meta_cloud ainda nao
+ *  - frase do contato: umbler (o parser marca authorType "contact") e uazapi
+ *    (fromMe=false sem ctwa_clid, so mensagem de acompanhamento de lead pago);
+ *    a WAHA so avalia a equipe; gupshup/data_crazy/meta_cloud ainda nao
  *    avaliam regras de mensagem (a observacao so aceita eventos umbler);
  *  - catalogo estruturado: umbler, uazapi e waha (mensagem da equipe);
  *  - etiqueta: uazapi (por nome entre instancias); a WAHA nao tem etiqueta;
@@ -110,7 +112,7 @@ export const PROVIDER_RULE_OVERRIDDEN_REASON = "overridden_by_specific_rule";
 /** Providers whose TEAM messages run message_phrase rules. */
 export const MESSAGE_TEAM_CHANNEL_PROVIDERS = ["umbler", "uazapi", "waha"] as const;
 /** Providers whose CONTACT messages run message_phrase rules. */
-export const MESSAGE_CONTACT_CHANNEL_PROVIDERS = ["umbler"] as const;
+export const MESSAGE_CONTACT_CHANNEL_PROVIDERS = ["umbler", "uazapi"] as const;
 /** Providers whose team messages run structured catalog rules (as the SaaS). */
 export const CATALOG_RULE_CHANNEL_PROVIDERS = ["umbler", "uazapi", "waha"] as const;
 /** Providers whose chats expose WhatsApp labels (tags). */
@@ -174,6 +176,7 @@ export function providerRuleOrigin(
       if (provider === "roichat") return "automation_roichat";
       if (provider === "webhook") return "automation_webhook";
       if (provider === "gohighlevel") return "automation_gohighlevel";
+      if (provider === "xmax") return "automation_xmax";
       return null;
     }
     default:
@@ -205,6 +208,8 @@ export function providerRuleOriginChannelProviders(
     case "automation_yampi":
     // Webhook / n8n: the lead's own number, whatever connection it came by.
     case "automation_webhook":
+    // XMAX CRM: same model (XMAX creates no lead; any WhatsApp connection).
+    case "automation_xmax":
       return WHATSAPP_CHANNEL_PROVIDERS;
   }
 }
@@ -314,7 +319,8 @@ export function providerRuleIsSalesPlatform(
     origin === "automation_payt" ||
     origin === "automation_braip" ||
     origin === "automation_yampi" ||
-    origin === "automation_webhook"
+    origin === "automation_webhook" ||
+    origin === "automation_xmax"
   );
 }
 
@@ -364,6 +370,7 @@ export function providerRuleOriginRequiresConnection(
     origin === "automation_braip" ||
     origin === "automation_yampi" ||
     origin === "automation_webhook" ||
+    origin === "automation_xmax" ||
     origin === "automation_gohighlevel"
   );
 }
@@ -526,6 +533,23 @@ export function providerRuleCapabilities(): ProviderConversionRuleCapabilitiesDt
       labelMatch: null,
       unifiable: false,
       eventNames: [...webhookEventNames],
+    },
+    {
+      // XMAX CRM (porte do SaaS, docs/integrations/xmax-crm-opportunity.md):
+      // the automation of a CRM opportunity stage calls the rule URL. Same
+      // model as Webhook / n8n (every number, one rule per event, anchored
+      // on a live WhatsApp connection, only a paid lead); fixed value only.
+      origin: "automation_xmax",
+      scopes: ["all_numbers"],
+      channelProviders: [...WHATSAPP_CHANNEL_PROVIDERS],
+      authorChannelProviders: null,
+      connectionBound: false,
+      requiresConnection: providerRuleOriginRequiresConnection(
+        "automation_xmax",
+      ),
+      labelMatch: null,
+      unifiable: false,
+      eventNames: [...xmaxEventNames],
     },
     {
       // GoHighLevel (porte do SaaS e279af76): the Webhook action of a

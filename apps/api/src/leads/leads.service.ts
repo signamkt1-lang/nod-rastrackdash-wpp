@@ -1,5 +1,10 @@
 import { manualConversionSummary } from "./manual-conversion-payload";
 import {
+  loadObservedLeadConversions,
+  type ObservedLeadConversion,
+} from "./observed-lead-conversions";
+import {
+  ConflictException,
   Inject,
   Injectable,
   NotFoundException,
@@ -10,6 +15,8 @@ import { RUNTIME_ENV, type RuntimeEnv } from "../common/runtime/runtime.module";
 import {
   leadLifecycleLabel,
   leadSourceLabel,
+  PROVIDER_OBSERVATION_EVENT_STATUS,
+  type LeadDeleteResultDto,
   type LeadDetailDto,
   type LeadListItemDto,
   type LeadListPageDto,
@@ -154,6 +161,16 @@ export type UpsertWhatsappLeadInput = {
   preserveExistingName?: boolean;
 };
 
+/** Status do log observado (conexão em observação): nunca enviado. */
+const OBSERVATION_LOG_STATUS = "shadow_observed";
+
+/** Execuções de regra que nunca foram para a fila da Meta. */
+const observationExecutionStatuses = new Set<string>([
+  "observed",
+  "blocked",
+  "duplicate",
+]);
+
 @Injectable()
 export class LeadsService {
   constructor(
@@ -220,7 +237,7 @@ export class LeadsService {
     const adIds = Array.from(
       new Set(leads.map((lead) => lead.adId).filter(Boolean)),
     ) as string[];
-    const [conversionLogs, adHierarchy] = await Promise.all([
+    const [conversionLogs, adHierarchy, observedConversions] = await Promise.all([
       leadIds.length
         ? (this.prisma.conversionEventLog.findMany({
             where: {
@@ -249,6 +266,7 @@ export class LeadsService {
             },
           }) as Promise<AdHierarchyRecord[]>)
         : Promise.resolve([]),
+      loadObservedLeadConversions(this.prisma, workspaceId, leadIds),
     ]);
     const hierarchyByAdId = new Map(adHierarchy.map((ad) => [ad.adId, ad]));
     const resolvedLeads = leads.map((lead) => {
@@ -289,17 +307,24 @@ export class LeadsService {
         eventsByLead.set(log.leadId, events);
       }
     }
+    const observedByLead = this.observedEventsByLead(observedConversions);
 
     return {
-      items: resolvedLeads.map((lead) =>
-        this.toDto(
+      items: resolvedLeads.map((lead) => {
+        const stage = this.lifecycleWithObservation(
           lead,
-          this.currentLifecycleEvent(lead, eventsByLead.get(lead.id)),
+          eventsByLead.get(lead.id),
+          observedByLead.get(lead.id),
+        );
+        return this.toDto(
+          lead,
+          stage.eventName,
           lead.campaignId
             ? (campaignNameById.get(lead.campaignId) ?? null)
             : null,
-        ),
-      ),
+          stage.observation,
+        );
+      }),
       pagination: {
         page,
         pageSize,
@@ -823,6 +848,226 @@ export class LeadsService {
     );
   }
 
+  /**
+   * "Excluir lead" (porte do SaaS #292, gestor do workspace). No aluno não há
+   * lead de observação: só sai o lead SEM NENHUM ENVIO. Recusa (409) o lead
+   * com log de conversão enviado, enfileirado ou de produção, com execução de
+   * regra que foi para a fila da Meta, ou com vínculo de Pipedrive ou de
+   * compra real. Apaga na ordem das FKs: execuções, decisões (versão mais
+   * nova primeiro), logs (soltando diagnóstico e revisão de compra) e o lead.
+   * Conversões já enviadas à Meta não são desfeitas.
+   */
+  async deleteLead(
+    workspaceId: string,
+    leadId: string,
+    actorUserId: string,
+  ): Promise<LeadDeleteResultDto> {
+    return this.prisma.$transaction(async (tx) => {
+      const lead = await tx.lead.findFirst({
+        where: { id: leadId, workspaceId },
+        select: { id: true },
+      });
+      if (!lead) throw new NotFoundException("Lead nao encontrado");
+
+      // Vínculos de produção (Pipedrive, compra real): sempre recusam.
+      const [linked] = await tx.$queryRaw<Array<{ linked: boolean }>>`
+        SELECT (
+          EXISTS (SELECT 1 FROM "PipedriveWebhookEvent" p
+            WHERE p."workspaceId" = ${workspaceId} AND p."matchedLeadId" = ${leadId})
+          OR EXISTS (SELECT 1 FROM "ConversionEventLog" c
+            WHERE c."workspaceId" = ${workspaceId} AND c."leadId" = ${leadId}
+              AND (
+                EXISTS (SELECT 1 FROM "PipedriveConversionDedupe" x WHERE x."workspaceId" = c."workspaceId" AND x."conversionEventLogId" = c."id")
+                OR EXISTS (SELECT 1 FROM "ProviderPurchaseClaim" x WHERE x."workspaceId" = c."workspaceId" AND x."conversionEventLogId" = c."id")
+                OR EXISTS (SELECT 1 FROM "PurchaseValueAdjustment" x WHERE x."workspaceId" = c."workspaceId" AND x."conversionEventLogId" = c."id")
+              ))
+          OR EXISTS (SELECT 1 FROM "ProviderPurchaseClaim" x
+            JOIN "ProviderConversionRuleExecution" e
+              ON e."workspaceId" = x."workspaceId" AND e."id" = x."winnerExecutionId"
+            WHERE x."workspaceId" = ${workspaceId}
+              AND (e."leadId" = ${leadId} OR e."providerDecisionId" IN (
+                SELECT d."id" FROM "ProviderConversionDecisionAudit" d
+                WHERE d."leadWorkspaceId" = ${workspaceId} AND d."leadId" = ${leadId})))
+        ) AS "linked"
+      `;
+      if (linked?.linked) {
+        throw new ConflictException(
+          "Este lead tem vínculo de produção (Pipedrive ou compra) e não pode ser excluído.",
+        );
+      }
+
+      const logs = await tx.conversionEventLog.findMany({
+        where: { workspaceId, leadId },
+        select: { id: true, status: true, sentAt: true },
+      });
+      // Só sai lead sem envio: todos os logs observados (nunca enviados) ou
+      // nenhum. Um log enviado/enfileirado/de produção guarda a auditoria, a
+      // trava de uma conversão por lead e a dedupe; apagá-lo permitiria reenvio.
+      if (
+        logs.some(
+          (log) => log.status !== OBSERVATION_LOG_STATUS || log.sentAt !== null,
+        )
+      ) {
+        throw new ConflictException(
+          "Este lead tem conversões enviadas ou na fila da Meta e não pode ser excluído.",
+        );
+      }
+      const logIds = logs.map((log) => log.id);
+      const decisions = await tx.providerConversionDecisionAudit.findMany({
+        where: { leadWorkspaceId: workspaceId, leadId },
+        select: { id: true, decisionVersion: true, createdAt: true },
+      });
+      const decisionIds = decisions.map((decision) => decision.id);
+      const executions = await tx.providerConversionRuleExecution.findMany({
+        where: {
+          workspaceId,
+          OR: [
+            { leadId },
+            ...(decisionIds.length > 0
+              ? [{ providerDecisionId: { in: decisionIds } }]
+              : []),
+          ],
+        },
+        select: { id: true, status: true },
+      });
+
+      if (
+        executions.some(
+          (execution) => !observationExecutionStatuses.has(execution.status),
+        )
+      ) {
+        throw new ConflictException(
+          "Este lead tem conversão de regra enviada ou na fila da Meta e não pode ser excluído.",
+        );
+      }
+      if (decisionIds.length > 0) {
+        const foreignVersions = await tx.providerConversionDecisionAudit.count({
+          where: {
+            supersedesDecisionWorkspaceId: workspaceId,
+            supersedesDecisionId: { in: decisionIds },
+            id: { notIn: decisionIds },
+          },
+        });
+        if (foreignVersions > 0) {
+          throw new ConflictException(
+            "Este lead tem auditoria de regra ligada a outro lead e não pode ser excluído.",
+          );
+        }
+      }
+      if (executions.length > 0) {
+        await tx.providerConversionRuleExecution.deleteMany({
+          where: { workspaceId, id: { in: executions.map((row) => row.id) } },
+        });
+      }
+      // Versões mais novas primeiro: cada uma aponta (Restrict) para a anterior.
+      const ordered = [...decisions].sort(
+        (a, b) =>
+          b.decisionVersion - a.decisionVersion ||
+          b.createdAt.getTime() - a.createdAt.getTime(),
+      );
+      for (const decision of ordered) {
+        await tx.providerConversionDecisionAudit.deleteMany({
+          where: { workspaceId, id: decision.id },
+        });
+      }
+
+      if (logIds.length > 0) {
+        await tx.diagnosticEvent.updateMany({
+          where: { conversionEventLogId: { in: logIds } },
+          data: { conversionEventLogId: null },
+        });
+        await tx.purchaseReview.updateMany({
+          where: { conversionEventLogId: { in: logIds } },
+          data: { conversionEventLogId: null },
+        });
+        await tx.conversionEventLog.deleteMany({
+          where: { workspaceId, id: { in: logIds } },
+        });
+      }
+      // Revisões de compra e respostas de formulário da Meta ficam (SetNull).
+      await tx.lead.deleteMany({ where: { workspaceId, id: leadId } });
+      await tx.auditLog.create({
+        data: {
+          workspaceId,
+          actorUserId,
+          actorType: "user",
+          action: "lead.deleted",
+          targetType: "Lead",
+          targetId: leadId,
+          reason: "Workspace manager deleted the lead (Meta sends not undone)",
+          sourceIp: null,
+          resultStatus: "completed",
+          afterSummary: {
+            conversionsRemoved: logIds.length,
+            ruleDecisionsRemoved: decisionIds.length,
+            ruleExecutionsRemoved: executions.length,
+          },
+        },
+      });
+      return {
+        leadId,
+        deleted: true as const,
+        conversionsRemoved: logIds.length,
+      };
+    });
+  }
+
+  /**
+   * Apaga um evento de teste (regra em observação) do lead: a execução
+   * observada sai e, com ela, a linha "Em observação" do lead e a etapa que
+   * ela dava em Leads e no CRM. Só execução "observed" (nunca foi para a fila
+   * da Meta); a decisão e o recebimento continuam na auditoria da regra.
+   */
+  async deleteObservedEvent(
+    workspaceId: string,
+    leadId: string,
+    executionId: string,
+    actorUserId: string,
+  ): Promise<{ executionId: string; deleted: true }> {
+    return this.prisma.$transaction(async (tx) => {
+      const execution = await tx.providerConversionRuleExecution.findFirst({
+        where: { id: executionId, workspaceId, leadId },
+        select: { id: true, status: true, providerRuleId: true },
+      });
+      if (!execution) {
+        throw new NotFoundException("Evento em observação não encontrado");
+      }
+      if (execution.status !== "observed") {
+        throw new ConflictException(
+          "Este evento não está mais em observação e não pode ser excluído.",
+        );
+      }
+      // Venda observada (Payt, Braip, Yampi): a trava de observação da venda
+      // aponta para a execução (Restrict) e sai junto. A de produção nunca
+      // aponta para uma execução observada.
+      await tx.providerPurchaseClaim.deleteMany({
+        where: {
+          workspaceId,
+          effectMode: "observation",
+          winnerExecutionId: execution.id,
+        },
+      });
+      await tx.providerConversionRuleExecution.deleteMany({
+        where: { workspaceId, id: execution.id, status: "observed" },
+      });
+      await tx.auditLog.create({
+        data: {
+          workspaceId,
+          actorUserId,
+          actorType: "user",
+          action: "lead.observed_event_deleted",
+          targetType: "ProviderConversionRuleExecution",
+          targetId: execution.id,
+          reason: "Workspace manager deleted a test event (rule in observation)",
+          sourceIp: null,
+          resultStatus: "completed",
+          afterSummary: { leadId, providerRuleId: execution.providerRuleId },
+        },
+      });
+      return { executionId: execution.id, deleted: true as const };
+    });
+  }
+
   async getLeadDetail(
     workspaceId: string,
     leadId: string,
@@ -951,28 +1196,18 @@ export class LeadsService {
         : Promise.resolve(adSets),
     ]);
     const campaignName = resolvedCampaigns[0]?.name ?? null;
-    const currentEventName = this.currentLifecycleEvent(
+    const observedConversions = await loadObservedLeadConversions(
+      this.prisma,
+      workspaceId,
+      [lead.id],
+    );
+    const stage = this.lifecycleWithObservation(
       resolvedLead,
       new Set(conversionLogs.map((event) => event.eventName)),
+      new Set(observedConversions.map((event) => event.eventName)),
     );
-
-    return {
-      lead: this.toDto(resolvedLead, currentEventName, campaignName),
-      attribution: {
-        campaignName,
-        adSetName: resolvedAdSets[0]?.name ?? null,
-        adName: ads[0]?.name ?? null,
-        creative: {
-          // Persisted image (served by our API) wins; otherwise only a
-          // not-yet-expired CTWA/Meta CDN URL is returned (oe= expiry).
-          thumbnailUrl:
-            liveHttpUrl(lead.ctwaThumbnailUrl) ??
-            liveHttpUrl(ad?.thumbnailUrl ?? null),
-          destinationUrl: this.publicHttpUrl(lead.ctwaSourceUrl),
-          thumbnailVersion,
-        },
-      },
-      conversionEvents: conversionLogs.map((event) => ({
+    const logEvents: LeadDetailDto["conversionEvents"] = conversionLogs.map(
+      (event) => ({
         id: event.id ?? "",
         eventName: event.eventName,
         status: event.status ?? "unknown",
@@ -998,7 +1233,59 @@ export class LeadsService {
         sentAt: event.sentAt?.toISOString() ?? null,
         createdAt: event.createdAt.toISOString(),
         manual: manualConversionSummary(event),
-      })),
+      }),
+    );
+    // Regra em observação: o evento aparece como apareceria em produção, com
+    // a marca "Em observação" (nada foi para a Meta).
+    const observedEvents: LeadDetailDto["conversionEvents"] =
+      observedConversions.map((event) => ({
+        id: event.executionId,
+        eventName: event.eventName,
+        status: PROVIDER_OBSERVATION_EVENT_STATUS,
+        sourceTrigger: event.sourceTrigger,
+        pixelId: null,
+        campaignId: lead.campaignId ?? null,
+        adSetId: lead.adSetId ?? null,
+        adId: lead.adId ?? null,
+        errorCode: null,
+        errorMessage: "Regra em observação: nada foi enviado à Meta.",
+        occurredAt: event.occurredAt.toISOString(),
+        sentAt: null,
+        createdAt: event.createdAt.toISOString(),
+        manual: null,
+        observation: { executionId: event.executionId },
+      }));
+    const conversionEvents =
+      observedEvents.length > 0
+        ? [...logEvents, ...observedEvents].sort(
+            (a, b) =>
+              b.occurredAt.localeCompare(a.occurredAt) ||
+              b.createdAt.localeCompare(a.createdAt),
+          )
+        : logEvents;
+
+    return {
+      lead: this.toDto(
+        resolvedLead,
+        stage.eventName,
+        campaignName,
+        stage.observation,
+      ),
+      attribution: {
+        campaignName,
+        adSetName: resolvedAdSets[0]?.name ?? null,
+        adName: ads[0]?.name ?? null,
+        creative: {
+          // Persisted image (served by our API) wins; otherwise only a
+          // not-yet-expired CTWA/Meta CDN URL is returned (oe= expiry).
+          thumbnailUrl:
+            liveHttpUrl(lead.ctwaThumbnailUrl) ??
+            liveHttpUrl(ad?.thumbnailUrl ?? null),
+          destinationUrl: this.publicHttpUrl(lead.ctwaSourceUrl),
+          thumbnailVersion,
+        },
+      },
+      conversionEvents,
       webhookEvents: webhookLogs.map((event) => ({
         id: event.id,
         source: event.source,
@@ -1120,11 +1407,13 @@ export class LeadsService {
     lead: LeadRecord,
     lastEventName: string | null,
     campaignName: string | null,
+    stageObservation = false,
   ): LeadListItemDto {
     const resolvedLastEventName =
       lastEventName ?? this.inferredLastEventName(lead);
 
     return {
+      ...(stageObservation ? { stageObservation: true } : {}),
       id: lead.id,
       workspaceId: lead.workspaceId,
       name: lead.name,
@@ -1215,6 +1504,43 @@ export class LeadsService {
     }
 
     return lead.firstMessageAt ? "LeadSubmitted" : null;
+  }
+
+  private observedEventsByLead(
+    observed: ObservedLeadConversion[],
+  ): Map<string, Set<string>> {
+    const byLead = new Map<string, Set<string>>();
+    for (const event of observed) {
+      const events = byLead.get(event.leadId) ?? new Set<string>();
+      events.add(event.eventName);
+      byLead.set(event.leadId, events);
+    }
+    return byLead;
+  }
+
+  /**
+   * Stage of the lead counting the events of rules in observation, as it
+   * would be in production. `observation` = only those events put the lead
+   * in this stage (the screen shows "Em observação").
+   */
+  private lifecycleWithObservation(
+    lead: LeadRecord,
+    eventNames: ReadonlySet<string> | undefined,
+    observedEventNames: ReadonlySet<string> | undefined,
+  ): { eventName: string | null; observation: boolean } {
+    const real = this.currentLifecycleEvent(lead, eventNames);
+    if (!observedEventNames || observedEventNames.size === 0) {
+      return { eventName: real, observation: false };
+    }
+    const withObserved = this.currentLifecycleEvent(
+      lead,
+      new Set([...(eventNames ?? []), ...observedEventNames]),
+    );
+    return {
+      eventName: withObserved,
+      observation:
+        withObserved !== real && observedEventNames.has(withObserved ?? ""),
+    };
   }
 
   private currentLifecycleEvent(

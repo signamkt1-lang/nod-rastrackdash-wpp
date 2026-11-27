@@ -37,6 +37,10 @@ export const inboundWebhookProviders = [
   // conexao recebe a entrada do lead (Workflow com o contato do anuncio); as
   // etapas do Workflow chamam a URL de cada regra "Etapa no GoHighLevel".
   "gohighlevel",
+  // XMAX CRM: so existe como release de parser (xmax automation-v1, nasce
+  // EM OBSERVACAO) das regras chamadas pelas etapas da oportunidade. Nao cria
+  // lead nem tem conexao propria: o lead pago vem da conexao de WhatsApp.
+  "xmax",
 ] as const;
 export const inboundWebhookParserReleaseStatuses = [
   "observation_only",
@@ -382,6 +386,8 @@ export const inboundWebhookConnectionSchema = z.object({
   productionActivatedAt: dateTimeSchema.nullable(),
   lastDeliveryAt: dateTimeSchema.nullable(),
   lastSuccessfulParseAt: dateTimeSchema.nullable(),
+  /** GoHighLevel only: whether the optional API token is saved (never the token). */
+  goHighLevel: z.object({ tokenConfigured: z.boolean() }).optional(),
   createdAt: dateTimeSchema,
   updatedAt: dateTimeSchema,
   /** Só em conexões Meta Cloud; ausente ou null nos demais provedores. */

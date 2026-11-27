@@ -55,7 +55,8 @@ import {
   type CrmStageRank,
 } from "./crm-board-query";
 
-const CRM_TIMEZONE = "America/Sao_Paulo";
+/** Same day boundaries as the Visão geral (WPPTRACK_REPORT_TIMEZONE). */
+const CRM_TIMEZONE = process.env.WPPTRACK_REPORT_TIMEZONE ?? "America/Sao_Paulo";
 /** Board query slower than this is logged as a warning. */
 export const CRM_BOARD_SLOW_QUERY_MS = 2_000;
 
@@ -624,6 +625,8 @@ export class CrmBoardService {
         valueCents:
           withValue && row.valueCents != null ? Number(row.valueCents) : null,
         currency: withValue && row.valueCents != null ? row.currency : null,
+        // Regra em observação: o card fica na etapa com a marca.
+        ...(row.observed === true ? { observation: true } : {}),
         whatsappInstance:
           instance && instance.name.trim()
             ? { id: instance.id, name: instance.name }

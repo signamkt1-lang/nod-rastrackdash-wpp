@@ -217,7 +217,7 @@ export function ConversionsScreen({
   );
   // Webhook / n8n (uma URL por evento): a Nova regra mantém uma por evento.
   const webhookRules = useMemo(
-    () => webhookRulesOf(providerRules),
+    () => webhookRulesOf(providerRules, ["webhook", "xmax"]),
     [providerRules],
   );
   const manageRule = manage ? (rulesById.get(manage.row.id) ?? manage.rule) : null;
@@ -734,7 +734,7 @@ export function ConversionsScreen({
         open={newRuleOpen}
         onClose={closeNewRule}
         title="Nova regra"
-        description="Origem, evento, alcance e detalhes. A regra já começa enviando para a Meta."
+        description="Origem, evento, alcance e detalhes. O passo final diz se a regra já começa enviando ou em observação."
         size="wide"
         id="conversion-new-rule"
       >

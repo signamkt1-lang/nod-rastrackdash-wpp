@@ -59,6 +59,12 @@ export const CRM_VALID_CONVERSION_STATUSES = [
   "delivery_unknown",
 ] as const;
 export const CRM_PANEL_ONLY_MANUAL_STATUS = "not_eligible";
+/**
+ * Visão geral counts every conversion event except this status. The CRM board
+ * uses the same definition when a period is selected (the business stage
+ * happened even if the delivery to Meta failed or was blocked).
+ */
+export const CRM_OVERVIEW_EXCLUDED_STATUS = "skipped";
 
 /** Lead origins: only CTWA today; new origins are added here. */
 export const crmLeadOrigins = ["ctwa"] as const;
@@ -108,6 +114,8 @@ export const crmLeadCardSchema = z.object({
   /** Value of the conversion that placed the card (value columns only). */
   valueCents: z.number().int().nullable(),
   currency: z.string().min(3).max(3).nullable(),
+  /** The stage came from a rule in observation (nothing sent to the Meta). */
+  observation: z.boolean().optional(),
   whatsappInstance: z
     .object({ id: z.string().min(1), name: z.string().min(1) })
     .nullable(),

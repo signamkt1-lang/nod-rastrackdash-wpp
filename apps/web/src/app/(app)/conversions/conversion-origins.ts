@@ -3,7 +3,7 @@ import type {
   ProviderConversionRuleCapabilitiesDto,
   ProviderConversionRuleOriginDto,
 } from "@wpptrack/shared";
-import { webhookEventNames } from "@wpptrack/shared";
+import { conversionEventNameSchema, webhookEventNames } from "@wpptrack/shared";
 import {
   integrationLogoPath,
   integrationProvider,
@@ -138,8 +138,20 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
     fallbackChannelProviders: ["gohighlevel"],
     connection: "provider_anchor",
     // Lead qualificado primeiro (padrão): uma regra "Lead recebido" pode
-    // substituir o envio da entrada, então nunca é o padrão.
-    allowedEvents: ["QualifiedLead", "Purchase", "LeadSubmitted"],
+    // substituir o envio da entrada, então nunca é o padrão. Com pipeline e
+    // etapa (leitor de oportunidade) vale todo evento do pixel de mensagem;
+    // Lead e Lead qualificado continuam uma vez por lead (catálogo).
+    allowedEvents: [
+      "QualifiedLead",
+      "Purchase",
+      "LeadSubmitted",
+      ...conversionEventNameSchema.options.filter(
+        (event) =>
+          event !== "QualifiedLead" &&
+          event !== "Purchase" &&
+          event !== "LeadSubmitted",
+      ),
+    ],
   },
   {
     id: "automation_payt",
@@ -240,6 +252,37 @@ export const ruleOriginDefinitions: readonly RuleOriginDefinition[] = [
     allowedEvents: [...webhookEventNames],
   },
   {
+    // XMAX CRM: a automação de etapa da XMAX chama a URL de uma regra (uma
+    // por evento), como o Webhook / n8n. A XMAX não cria lead: só converte o
+    // contato que já veio do anúncio, em qualquer conexão de WhatsApp do
+    // aluno. Valor sempre fixo (o da regra).
+    id: "automation_xmax",
+    kind: "provider",
+    label: "Etapa no CRM da XMAX",
+    description:
+      "Quando a oportunidade muda de etapa no CRM da XMAX e a automação chama a URL da regra, para o contato que veio do anúncio.",
+    logoProvider: "xmax",
+    fallbackChannelProviders: [
+      "umbler",
+      "gupshup",
+      "uazapi",
+      "meta_cloud",
+      "data_crazy",
+      "unnichat",
+      "waha",
+      "roichat",
+      "gohighlevel",
+    ],
+    connection: "any",
+    allowedEvents: [
+      "QualifiedLead",
+      "Purchase",
+      ...conversionEventNameSchema.options.filter(
+        (event) => event !== "QualifiedLead" && event !== "Purchase",
+      ),
+    ],
+  },
+  {
     id: "kommo",
     kind: "crm",
     label: "Etapa no Kommo",
@@ -324,7 +367,7 @@ export function contactMessageProviders(
   const entry = capabilities?.origins.find(
     (item) => item.origin === "message_phrase",
   );
-  return entry?.authorChannelProviders?.contact ?? ["umbler"];
+  return entry?.authorChannelProviders?.contact ?? ["umbler", "uazapi"];
 }
 
 export type RuleLogo = {

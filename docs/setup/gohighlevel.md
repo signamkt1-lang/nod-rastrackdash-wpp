@@ -7,31 +7,26 @@ cliente:
 |---|---|---|
 | **Entrada do lead** (um contato que veio de um anúncio de WhatsApp entra no Workflow) | URL da **conexão** GoHighLevel (uma por localização) | Cria (ou atualiza) o lead com o clique do anúncio, conta em "Conversas reais iniciadas" e segue as regras de sempre (Lead recebido, uma vez por lead e pixel). |
 | **Etapa do Workflow** (lead qualificado, compra, Lead recebido) | URL da **regra** "Etapa no GoHighLevel" (uma por regra/evento) | Envia o evento da regra para a Meta, para o lead que veio do anúncio. |
+| **Etapa do pipeline** (a oportunidade muda de etapa: "Pipeline Stage Changed") | URL da **regra** "Etapa no GoHighLevel" com **Pipeline + etapa** escolhidos | Envia o evento da regra com o valor da oportunidade (`lead_value`), só para aquela etapa. |
 
 **Só lead pago.** Só conta o contato que chegou por um anúncio, com o clique do anúncio
 (`ctwa_clid`) no contato do GHL. Um contato orgânico (sem o clique) **nunca** vira lead e **nunca**
 é enviado. A chamada orgânica também não "ocupa o lugar" do contato: se o mesmo contato passar
 pela mesma etapa de novo depois de clicar num anúncio, essa chamada conta como a primeira.
 
-## Situação nesta versão: em observação
+## Situação nesta versão: envio liberado
 
 Os dois leitores do GoHighLevel (`gohighlevel` **v1**, a entrada, e **automation-v1**, as etapas)
-chegam **em observação** (`observation_only`), como no SaaS: ainda não foram validados com eventos
-reais de uma conta GoHighLevel. Na prática:
+estão **certificados** a partir da versão que traz a migration
+`20261120120000_gohighlevel_parser_certification`. Na prática:
 
-- você cria a conexão e as regras, cola as URLs no GoHighLevel e vê tudo o que chega (o lead, o
-  motivo de cada chamada e o que **seria** enviado);
-- **nada do GoHighLevel vai para a Meta** enquanto o leitor estiver em observação, mesmo com a
-  conexão ou a regra marcadas para enviar.
+- **conexão e regras novas** nascem enviando para a Meta, como nas outras integrações liberadas;
+- **conexão e regras criadas antes da atualização** continuam em observação: abra a conexão em
+  **Integrações → Go High Level** e cada regra em **Conversões** e clique em ativar o envio. Nada do
+  que chegou antes da ativação é enviado depois;
+- as travas continuam: licença ativa, Meta conectada e destino com pixel e página.
 
-**O que fazer para enviar para a Meta:** nada na sua instalação, por enquanto. No RastrackDash do
-aluno, **Backoffice → Leitores de webhook só mostra** os leitores: não existe botão para
-certificar. Os leitores de outras integrações foram liberados por **atualização** (uma migration
-que marca o leitor como certificado depois da validação com eventos reais; foi assim com a Data
-Crazy). O GoHighLevel vai seguir o mesmo caminho: quando os eventos reais forem validados, uma
-atualização futura certifica os dois leitores. Depois dela, basta atualizar a instalação
-([`update.md`](update.md)) e ligar o envio da conexão e das regras, como nas outras integrações.
-Não marque o leitor como certificado à mão no banco.
+Não marque o leitor como certificado à mão no banco: quem certifica é a migration.
 
 ## Antes de começar
 
@@ -107,29 +102,105 @@ Regras de contagem:
   (por exemplo, "Localização do GoHighLevel sem conexão ativa nesta conta" ou contato sem clique do
   anúncio).
 - **Backoffice → Leitores de webhook:** os leitores `gohighlevel` v1 e automation-v1 aparecem como
-  em observação.
+  certificados.
+
+## 4. Conversão pela etapa do pipeline (oportunidade)
+
+Use quando a venda ou a qualificação é marcada movendo a **oportunidade** de etapa no pipeline do
+GoHighLevel. A regra escolhe um **pipeline** e uma **etapa**; só a mudança para essa etapa conta.
+O valor enviado é o da oportunidade (`lead_value`, em reais). O leitor desta regra
+(`automation-v2`) já vem **certificado**: a regra nasce enviando, sem etapa de observação.
+
+### 4.1 Criar o token no GoHighLevel (uma vez por localização)
+
+1. No GoHighLevel, na localização, abra **Settings (Configurações) → Private Integrations**.
+2. Clique em **Create new Integration** (criar integração), dê um nome (ex.: "RastrackDash") e
+   marque **só** o escopo **`opportunities.readonly`** (ler oportunidades). Nenhum escopo de
+   escrita é necessário.
+3. Copie o **token** gerado. Ele é um segredo: não cole no chat nem em mensagens.
+
+### 4.2 Colar o token na conexão
+
+1. No RastrackDash, abra **Integrações → Go High Level** e a conexão da localização.
+2. Abra **Token do GoHighLevel (opcional)**, cole o token e clique em **Salvar token**.
+3. O token fica criptografado e **não aparece de novo**; a tela só diz "configurado". Para trocar,
+   use **Trocar token**; para tirar, **Remover token**.
+
+Sem o token a regra não consegue listar os pipelines e vale para **todas** as etapas, só com
+Lead recebido, Lead qualificado ou Compra (o comportamento da seção 3).
+
+### 4.3 Criar uma regra por etapa
+
+1. Em **Conversões → Nova regra**, escolha **"Etapa no GoHighLevel"**, o **evento** e a conexão da
+   localização.
+2. Em **Pipeline + etapa (opcional)**, escolha o **Pipeline** e, logo abaixo, a **Etapa**. A
+   escolha fica recolhida num resumo "Pipeline · Etapa", com **Trocar** e **×** para remover.
+3. Com pipeline e etapa escolhidos vale **qualquer evento** do pixel de mensagem. O campo de valor
+   vira **"Valor fixo de reserva (opcional)"**: ele só é usado quando a oportunidade chega sem
+   `lead_value`. Sem `lead_value` e sem reserva, um evento com valor (ex.: Compra) é ignorado com o
+   motivo na tela.
+4. Crie **uma regra para cada etapa** que vira conversão (ex.: "Proposta enviada" → Lead
+   qualificado; "Ganho" → Compra).
+5. Depois de criar, copie a **URL da regra** (também em **Gerenciar → Endereço e configuração**).
+
+### 4.4 Montar o Workflow no GoHighLevel
+
+1. Crie um **Workflow** com o gatilho **Pipeline Stage Changed** (mudança de etapa do pipeline).
+   Pode filtrar o gatilho pelo mesmo pipeline e etapa da regra.
+2. Adicione a ação **Webhook**, método **POST**, e cole a **URL da regra**. Não precisa de
+   cabeçalho extra.
+3. Publique o Workflow. Um Workflow por etapa/regra deixa o funil mais fácil de conferir.
+
+### 4.5 Como conta
+
+- Só lead pago: a oportunidade precisa de um contato com o clique do anúncio (`ctwa_clid`). Sem o
+  clique, a chamada é **ignorada sem deixar marca**: se o mesmo contato voltar pela mesma etapa
+  depois de clicar num anúncio, essa chamada conta como a primeira.
+- A mesma oportunidade na mesma etapa do mesmo pipeline conta **uma vez**; outra etapa é outra
+  conversão. Lead recebido e Lead qualificado continuam uma vez por lead e pixel.
+- Chamada de outro pipeline ou de outra etapa aparece em **Eventos recebidos** como ignorada
+  ("outra etapa"), nunca como erro.
+- Etapa renomeada no GoHighLevel continua valendo: o RastrackDash confere o nome atual pela API
+  (com o token) e guarda o nome novo quando você salva a regra.
+- Regra **sem** pipeline e etapa continua no leitor da seção 3 (`automation-v1`), sem mudança.
+- Na URL única do evento, quando existe regra por etapa: a chamada que traz etapa vai só para a regra
+  daquela etapa (a regra sem etapa não pega as outras etapas, para não enviar a mesma compra a cada
+  mudança). Etapa sem regra, ou chamada sem etapa quando só há regras por etapa, aparece como **sem
+  atribuição** ("Etapa do pipeline do GoHighLevel sem regra"). Duas regras para a mesma etapa ficam
+  retidas até você unificar.
+- Para valer em todas as etapas, crie uma regra sem etapa; a regra por etapa não aceita apagar a etapa.
 
 ## Limites
 
-- Os leitores estão em observação nesta versão: nada vai para a Meta até uma atualização futura
-  certificar os leitores (veja acima).
+- O token do GoHighLevel só lê pipelines e etapas (`opportunities.readonly`); ele nunca é usado para
+  escrever no GHL.
 - Uma conexão por localização. A localização precisa ter a conexão criada aqui; sem ela, a chamada
   fica "sem atribuição".
 - Só contatos vindos de anúncio de WhatsApp (com `ctwa_clid`). Formulários e outras origens do GHL
   não entram.
-- Não testado nesta versão com uma conta GoHighLevel real: o formato foi portado do SaaS e coberto
-  por testes com dados fictícios. PENDENTE: validar com eventos reais (entrada, etapa com e sem
-  `adId`, contato orgânico) antes da certificação.
+- O formato foi portado do SaaS e coberto por testes com dados fictícios. Na primeira venda ou etapa
+  real, confira em **Conversões → Gerenciar → Eventos recebidos** se o evento saiu para a Meta.
 
 ## Para a IA do repositório
 
 - Provedor `gohighlevel`; leitores `gohighlevel/v1` (entrada) e `gohighlevel/automation-v1`
   (etapas), sementes em `apps/api/prisma/migrations/20261117120100_gohighlevel_parser_releases`
-  como `observation_only`. Certificar = migration nova, aditiva, que faz `UPDATE` só da linha do
-  leitor (veja `20261016090300_validated_parser_certification` da Data Crazy). Não edite migrations existentes.
+  como `observation_only` e certificadas por `20261120120000_gohighlevel_parser_certification`
+  (só `UPDATE` das duas releases). Não edite migrations existentes.
 - Canal: `providerChannelId = location.id`, `connectedPhone` = WhatsApp da localização.
 - Origem da regra `automation_gohighlevel`; roteamento pelo `location.id`
   (`routeGoHighLevelEvent`).
 - Só lead pago: a chamada orgânica é bloqueada (`ctwa_missing`) e libera a chave de dedupe
   (`gohighlevel-organic:<id>`), igual ao Webhook / n8n. Teste:
   `apps/api/test/fase6-gohighlevel/gohighlevel-organic-then-paid.test.ts`.
+- Etapa do pipeline (porte do SaaS #277): leitor `gohighlevel/automation-v2`
+  (`providers/gohighlevel/gohighlevel-automation-v2.parser.ts`), semeado **já certificado** por
+  `20261123120000_gohighlevel_pipeline_stage` (aditiva: colunas `ghlPipelineId`,
+  `ghlPipelineName`, `ghlStageId`, `ghlStageName` na regra e `ghlToken*` AES-GCM na conexão). Só a
+  regra criada com `ghlStage` nasce no v2; sem filtro fica no automation-v1. Sem `ctwa_clid` o v2
+  devolve `contact_not_paid_lead` ignorado, sem execução. Pipelines/etapas:
+  `GET /integrations/inbound-webhooks/:connectionId/gohighlevel-pipelines`; token:
+  `PUT /integrations/inbound-webhooks/:connectionId/gohighlevel-token` (só gestor de integrações;
+  o token nunca volta). Nenhuma variável de ambiente nova. Testes:
+  `apps/api/test/fase6-gohighlevel/gohighlevel-automation-v2.parser.test.ts`,
+  `gohighlevel-pipelines.test.ts` e `gohighlevel-automation-observation.test.ts`.

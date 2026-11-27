@@ -7,6 +7,68 @@ Version 1.0.0 was the initial public release of the `nod-rastrackdash-wpp` stude
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-11-26
+
+Upgrade notes for students: [`docs/releases/1.8.2.json`](docs/releases/1.8.2.json). **No migration, no new variable.**
+
+### Fixed
+
+- Integrações › WhatsApp: the Uazapi card no longer mentions a QR code; the connection uses your instance URL and token.
+
+## [1.8.1] - 2026-11-26
+
+Upgrade notes for students: [`docs/releases/1.8.1.json`](docs/releases/1.8.1.json). **No migration, no new variable.**
+
+### Added
+
+- Meta WhatsApp (Cloud API): **App central da agência**. One Meta app of the agency for every client, instead of one app per client. In "Inscrição do app na sua WABA" the new mode "App central da agência" sends `POST /{WABA_ID}/subscribed_apps` with `override_callback_uri` (this connection's callback URL) and `verify_token` (this connection's verify token, checked against the connection before calling Meta; used once, never stored, logged or audited). Meta verifies the URL with the existing GET handshake. The default mode is unchanged (no override; an app already subscribed is never re-posted, so an existing override is kept); there is still no DELETE. Signatures keep the existing resolution (connection App Secret, else `META_APP_SECRET`): the central app's secret. [Details](docs/setup/whatsapp-providers.md#app-central-da-agência-um-app-meta-para-todos-os-clientes).
+- Connection card: new "Para onde a Meta entrega" box after Consultar/Inscrever. It reads `GET /{WABA_ID}/subscribed_apps` (override of this app), the app's callback URL (`GET /{APP_ID}/subscriptions`, app token, best effort) and each number's `webhook_configuration` (best effort, up to 20 numbers), and says in plain words whether the WABA delivers to this connection, to another connection of this panel, to another address (domain only) or to the app URL, plus whether the `messages` field is subscribed. It never shows "chegam nesta conexão" when the app does not subscribe `messages` (then it says Meta delivers nothing), when a number could not be checked or is beyond the 20 checked per lookup (it says how many), or when the follow-up read after an accepted override failed (outcome "override_unconfirmed", click Consultar).
+
+### Changed
+
+- Integrações › CRM: **XMAX card** next to Kommo and Pipedrive. "Disponível" until the workspace has a XMAX rule; with at least one it shows "Ativa" and the rule count. The button goes to Conversões with the XMAX origin preselected (`/conversions?nova=automation_xmax`) and the panel explains the three steps (one rule per event, copy the rule URL, call it from the XMAX "opportunity entered the stage" automation). XMAX rules in Conversões now use the XMAX logo instead of the generic CRM icon. Screen only: no migration, no new variable.
+- XMAX: the call example (POST, rule URL, token in the URL or in the `x-wpptrack-webhook-token` header, JSON body with `ID_oportunidade`, `Telefone_oportunidade`, `Contatos_oportunidade`, `Etapa_oportunidade`, minimal body, copy buttons) shows in the card panel, in the "Regra criada" step and in Gerenciar › Endereço e configuração. Matches what the `automation-v1` reader really reads.
+
+### Fixed
+
+- The installation's platform administrator now lands on Backoffice "Clientes e acessos" (`/backoffice/clients`) after login instead of an empty client workspace. Rule: with no explicit destination (including the bare `/overview` the middleware stores when an unauthenticated visitor opens the app) a platform admin goes to the Backoffice; password login, Google login (API callback) and the `/` route all follow it. An explicit `redirectTo` is honoured; external or invalid paths are still rejected; support-access sessions and regular users are unchanged. No migration, no new variable.
+- New rule for an observation-only reader (XMAX): the modal no longer promises sending to Meta, and the created message says "Regra criada em observação" instead of the server-off notice with the environment variable. The server-off message is kept for the real case (reader released, switch off). No migration, no new variable.
+
+## [1.8.0] - 2026-11-26
+
+Upgrade notes for students: [`docs/releases/1.8.0.json`](docs/releases/1.8.0.json). **Three migrations (two for XMAX CRM), no new variable. Before deploying, review "Quem pode enviar" on phrase rules: contact / both rules now fire on Uazapi.**
+
+### Added
+
+- XMAX CRM (**observation only**): new origin "Etapa no CRM da XMAX" in Conversões. The stage automation of the XMAX CRM calls the URL of a rule (one per event, every number, the rule's fixed value). XMAX creates no lead: only a paid lead of any WhatsApp connection converts (`contact_not_paid_lead` otherwise); once per opportunity per event. The `xmax` `automation-v1` reader is born `observation_only`: calls show in Gerenciar › Eventos recebidos with an "Em observação" mark and nothing is sent to Meta. Rule URLs also accept the token in the `x-wpptrack-webhook-token` header. Migrations `20261126120000_xmax_provider` and `20261126120100_xmax_parser_release`. [Details](docs/setup/xmax.md).
+- Platform rules in observation (**every provider rule**: phrase/label rules and automations of Umbler, Unnichat, GoHighLevel, Webhook / n8n, XMAX, Payt, Braip, Yampi, RoiChat, Uazapi...; Kommo and Pipedrive keep their own flow) now show the test in the client screens. The event recognized for a paid lead appears on the lead page (Eventos do Pixel/CAPI) with the status "Em observação" and the rule origin; the lead moves to the stage of that event in Leads and in the CRM Kanban with an "Em observação" mark. Nothing is sent to Meta and nothing enters the Visão geral, the reports or the spreadsheet: the source is the observed rule execution, never a conversion log. "Excluir teste" on the lead removes it (`DELETE /leads/:id/observed-events/:executionId`, whoever manages the conversion rules, audit `lead.observed_event_deleted`). When the same occurrence is later sent in production, the real conversion takes its place; at the same stage the real one always wins. No migration, no new variable.
+- Uazapi: **phrase sent by the lead** (porte do SaaS #297). A phrase rule with "Quem pode enviar" = contact or both now fires when the lead writes the phrase (follow-up message without `ctwa_clid`, existing paid lead, never a group). The `ctwa_clid` branch is unchanged. In this edition the capability matrix also changed: contact messages are read on Umbler **and Uazapi** (WAHA stays team only). [Details](docs/setup/whatsapp-providers.md#uazapi-byo-uazapi_byo).
+- Meta: ad accounts **shared with the BM as a partner** (`client_ad_accounts`) are listed together with owned ones, without duplicates (porte do SaaS #299). The permission error now tells the agency to assign the person to the account.
+- Meta: **warning for paid leads on an account without a route** in Integrações › Meta Ads, and a confirmation before deactivating an account that would block leads (porte do SaaS #302). Read-only, no migration. The SaaS confirmation when turning BM routing on was **not** ported: this edition's API has no route that turns it on. [Details](docs/setup/meta-manual.md#aviso-leads-bloqueados-por-falta-de-rota-meta).
+
+### Changed
+
+- CRM Kanban: **period by the date of the conversion**, same as the Visão geral (ported from the SaaS #303). With a period, "Leads novos" (and "Conversas iniciadas") still shows the leads that **arrived** in it; every later column shows the leads whose conversion of that stage (`eventOccurredAt`) happened in it, even when the lead arrived earlier, and only conversions inside the period place a card. After the entry stage every status but `skipped` counts (failed, blocked or refused by Meta included), as the Visão geral counts; the entry keeps the strict rule. Day boundaries follow `WPPTRACK_REPORT_TIMEZONE` (default America/Sao_Paulo). No migration, no new variable (uses the existing `ConversionEventLog(workspaceId, eventName, eventOccurredAt)` index). nod adaptations: the imported manual conversions of 1.3.0 keep counting; there is no `deliveryChannel` filter (no Formulários Meta in this edition); the Formulário pipeline, the "Origem do lead" filter and the "Em observação" badge of the SaaS were **not** ported. Behavior change: `imported` logs of the external MySQL import now place the lead after the entry stage, as they already count in the Visão geral. [Details](docs/GUIA-ALUNO.md#107-crm-kanban-quadro-dos-leads-por-etapa-da-jornada).
+
+### Fixed
+
+- Manual conversion: when neither the saved route nor the CTWA proof resolves, it uses the pixel an automation of the same lead already **sent** to, if the sender would resolve the same one today (porte do SaaS #301). nod adaptation: on the legacy route the send resolves exactly like the preview and fails closed if the destination changed.
+
+- GoHighLevel: conversion by **pipeline stage** (porte do SaaS #277). A rule "Etapa no GoHighLevel" can pick a pipeline and a stage from a list read from the GHL API (optional Private Integration Token with `opportunities.readonly`, saved encrypted on the connection) and converts when the opportunity enters that stage, with the opportunity `lead_value` (fixed value only as a fallback) and any message-pixel event. Reader `gohighlevel/automation-v2` is seeded already certified by migration `20261123120000_gohighlevel_pipeline_stage` (additive): rules with a stage are born sending. Rules without a stage keep `automation-v1`. Guide: [`docs/setup/gohighlevel.md`](docs/setup/gohighlevel.md#4-conversão-pela-etapa-do-pipeline-oportunidade).
+- Leads: **"Excluir lead"** on the lead page (porte do SaaS #292), only for workspace managers, with typed confirmation and the warning that conversions already sent to Meta are not undone. The API (`DELETE /leads/:id`, audit `lead.deleted`) only deletes a lead with no send at all; a lead with a sent, queued or production conversion, a rule execution that reached the Meta queue, or a Pipedrive / real purchase link is refused (409).
+
+## [1.7.0] - 2026-11-20
+
+Upgrade notes for students: [`docs/releases/1.7.0.json`](docs/releases/1.7.0.json). **One migration.**
+
+### Changed
+
+- GoHighLevel readers (`gohighlevel/v1` and `automation-v1`) are certified by migration `20261120120000_gohighlevel_parser_certification`: new GoHighLevel connections and rules are born sending to Meta; existing ones stay in observation until activated on screen.
+
+### Documentation
+
+- `PALMUP_META_BROKER_URL` is now documented as required (Dokploy guide, AI onboarding prompt, AI update guide, `environment.md`). The Dokploy guide no longer says the student has no social login.
+
 ## [1.6.1] - 2026-11-17
 
 Upgrade notes for students: [`docs/releases/1.6.1.json`](docs/releases/1.6.1.json). **No migration and no new variable.** After updating, open each Uazapi label rule with "Números específicos", reload the label list and save it again.

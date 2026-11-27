@@ -91,14 +91,13 @@ describe("CRM board SQL: stage = most advanced valid conversion", () => {
     });
     // A later purchase does not change when the lead entered the stage.
     await log({ leadId: "lead_buyer", eventName: "Purchase", status: "sent", at: at(0.5), valueCents: 500, currency: "BRL" });
-    // Blocked / failed / skipped / duplicate / shadow never count.
+    // Blocked / failed / duplicate / shadow: the business stage happened.
     for (const status of [
       "pending_meta_context",
       "pending_value",
       "not_configured",
       "failed",
       "error",
-      "skipped",
       "duplicate",
       "shadow_observed",
       "imported",
@@ -106,6 +105,10 @@ describe("CRM board SQL: stage = most advanced valid conversion", () => {
     ])
       await log({ leadId: "lead_blocked", eventName: "Purchase", status, at: at(1) });
 
+    // Every status but skipped places the lead after the base stage (as the
+    // Visão geral counts); a skipped one never does.
+    await lead({ id: "lead_skipped" });
+    await log({ leadId: "lead_skipped", eventName: "Purchase", status: "skipped", at: at(1) });
     const rows = byLead(await run<Row>(crmBoardSql(input(), 21)));
     expect(rows.lead_new).toMatchObject({ stageRank: 1 });
     expect(rows.lead_qualified).toMatchObject({ stageRank: 2 });
@@ -115,8 +118,9 @@ describe("CRM board SQL: stage = most advanced valid conversion", () => {
       currency: "BRL",
     });
     expect(new Date(rows.lead_buyer!.enteredAt).toISOString()).toBe(at(1).toISOString());
-    expect(rows.lead_blocked).toMatchObject({ stageRank: 1 });
-    expect(Object.keys(rows)).toHaveLength(4);
+    expect(rows.lead_blocked).toMatchObject({ stageRank: 3 });
+    expect(rows.lead_skipped).toMatchObject({ stageRank: 1 });
+    expect(Object.keys(rows)).toHaveLength(5);
   });
 
   it("counts a manual conversion registered only in the panel; a canceled one never", async () => {
@@ -308,12 +312,14 @@ describe("CRM board SQL: large workspaces (query shape)", () => {
       }),
       21,
     );
-    // The corrections travel as 2 array parameters, never as IN lists.
-    expect(huge.values.length - small.values.length).toBeLessThanOrEqual(3);
+    // The corrections travel as 2 array parameters + the campaign id per select of the period
+    // union (4 selects, the last one for rules in observation), never as IN
+    // lists: constant in the number of leads.
+    expect(huge.values.length - small.values.length).toBeLessThanOrEqual(12);
     expect(huge.text).toContain("= ANY(");
     expect(huge.text).not.toMatch(/IN \((\$\d+, ){20,}/u);
     for (const text of [small.text, huge.text]) {
-      expect(text).toContain('DISTINCT ON (c."leadId")');
+      expect(text).toContain("DISTINCT ON (x.lead_id)");
       expect(text).toContain("row_number() OVER (PARTITION BY p.stage_rank");
       expect(text).toContain("count(*) OVER (PARTITION BY p.stage_rank)");
       expect(text).toContain("x.rn <=");
@@ -349,11 +355,11 @@ describe("CRM board SQL: large workspaces (query shape)", () => {
     const totals = Object.fromEntries(
       rows.map((row) => [row.stageRank, Number(row.total)]),
     );
-    // Buyers: g % 3 == 0 up to 3000. Qualified: even g up to 4000 that did
-    // not buy (failed QualifiedLead never counts).
+    // Buyers: g % 3 == 0 up to 3000. Qualified: every g up to 4000 that did
+    // not buy (a failed QualifiedLead counts too, as in the Visão geral).
     const buyers = 1000;
     const qualified = Array.from({ length: 4000 }, (_, i) => i + 1).filter(
-      (g) => g % 2 === 0 && !(g <= 3000 && g % 3 === 0),
+      (g) => !(g <= 3000 && g % 3 === 0),
     ).length;
     expect(totals).toEqual({
       1: 5000 - buyers - qualified,
@@ -361,5 +367,77 @@ describe("CRM board SQL: large workspaces (query shape)", () => {
       3: buyers,
     });
     expect(rows).toHaveLength(63);
+  });
+});
+
+describe("CRM board SQL: rules in observation (Em observação)", () => {
+  type ObservedRow = Row & { observed: boolean };
+
+  it("moves the card to the stage of the observed event, flagged, with its value", async () => {
+    await lead({ id: "lead_obs_qualified" });
+    await lead({ id: "lead_obs_buyer" });
+    await lead({ id: "lead_plain" });
+    await log({ leadId: "lead_obs_buyer", eventName: "LeadSubmitted", status: "sent", at: at(3) });
+    await testDb.execution({ leadId: "lead_obs_qualified", eventName: "QualifiedLead", at: at(1) });
+    await testDb.execution({
+      leadId: "lead_obs_buyer",
+      eventName: "Purchase",
+      at: at(1),
+      valueCents: 49_700,
+      currency: "BRL",
+    });
+
+    const rows = byLead(await run<ObservedRow>(crmBoardSql(input(), 21))) as Record<
+      string,
+      ObservedRow
+    >;
+    expect(rows.lead_obs_qualified).toMatchObject({ stageRank: 2, observed: true });
+    expect(rows.lead_obs_buyer).toMatchObject({
+      stageRank: 3,
+      observed: true,
+      valueCents: 49_700,
+      currency: "BRL",
+    });
+    expect(rows.lead_plain).toMatchObject({ stageRank: 1, observed: false });
+  });
+
+  it("a real conversion of the same stage wins over the observed one (never twice)", async () => {
+    await lead({ id: "lead_both" });
+    await testDb.execution({ leadId: "lead_both", eventName: "Purchase", at: at(2), valueCents: 100 });
+    await log({ leadId: "lead_both", eventName: "Purchase", status: "sent", at: at(1), valueCents: 900, currency: "BRL" });
+
+    const rows = await run<ObservedRow>(crmBoardSql(input(), 21));
+    expect(rows.filter((row) => row.leadId === "lead_both")).toEqual([
+      expect.objectContaining({ stageRank: 3, observed: false, valueCents: 900 }),
+    ]);
+  });
+
+  it("ignores executions that are not observed, without lead, or outside the period", async () => {
+    await lead({ id: "lead_exec" });
+    for (const status of ["eligible", "materialized", "blocked", "failed", "duplicate"])
+      await testDb.execution({ leadId: "lead_exec", eventName: "Purchase", at: at(1), status });
+    await testDb.execution({ leadId: null, eventName: "Purchase", at: at(1) });
+    await testDb.execution({ leadId: "lead_exec", eventName: "QualifiedLead", at: at(60) });
+    await testDb.execution({ leadId: "lead_exec", eventName: "Purchase", at: at(1), workspaceId: "ws_other" });
+
+    const rows = await run<ObservedRow>(crmBoardSql(input(), 21));
+    expect(rows).toEqual([
+      expect.objectContaining({ leadId: "lead_exec", stageRank: 1, observed: false }),
+    ]);
+  });
+
+  it("brings in a lead that arrived before the period when its observed event is in it", async () => {
+    await lead({ id: "lead_old", firstMessageAt: at(90), createdAt: at(90) });
+    await testDb.execution({ leadId: "lead_old", eventName: "QualifiedLead", at: at(1) });
+
+    const rows = await run<ObservedRow>(crmBoardSql(input(), 21));
+    expect(rows).toEqual([
+      expect.objectContaining({ leadId: "lead_old", stageRank: 2, observed: true }),
+    ]);
+    // The single-lead check (kanban move) sees the same stage.
+    const stage = await run<ObservedRow>(
+      crmLeadStageSql(input({ range: null, leadId: "lead_old" })),
+    );
+    expect(stage).toEqual([expect.objectContaining({ stageRank: 2, observed: true })]);
   });
 });

@@ -74,6 +74,9 @@ export const providerConversionAutomationSources = [
   // Webhook / n8n (porte do SaaS #235): o n8n, o painel de atendimento ou o
   // robo SDR chama a URL de UMA regra.
   "webhook",
+  // XMAX CRM: a automacao de uma etapa da oportunidade chama a URL de UMA
+  // regra (mesmo modelo do Webhook / n8n, com o corpo da XMAX).
+  "xmax",
 ] as const;
 export const providerConversionAutomationSourceSchema = z.enum(
   providerConversionAutomationSources,
@@ -125,9 +128,70 @@ export function isWebhookProvider(
 ): provider is typeof WEBHOOK_PROVIDER {
   return provider === WEBHOOK_PROVIDER;
 }
+/**
+ * XMAX CRM (porte do SaaS, docs/integrations/xmax-crm-opportunity.md): cada
+ * automacao "a oportunidade entrou na etapa X" do CRM da XMAX chama a URL de
+ * UMA regra (uma URL por evento). O evento vem da regra, nunca da etapa do
+ * corpo. O corpo so identifica a oportunidade (`ID_oportunidade`) e o lead
+ * (`Telefone_oportunidade` ou o primeiro contato). A XMAX nao cria lead: o
+ * lead pago vem da conexao de WhatsApp do aluno. Mesmo modelo do Webhook /
+ * n8n (todos os numeros, uma regra por evento, so lead pago), com o valor
+ * SEMPRE fixo na regra (por enquanto a XMAX nao manda valor).
+ */
+export const XMAX_PROVIDER = "xmax" as const;
+/** Todos os eventos do pixel de mensagem (vida inteira: Lead e Lead qualificado). */
+export const xmaxEventNames = conversionEventNameSchema.options;
+export function isXmaxProvider(
+  provider: string | null | undefined,
+): provider is typeof XMAX_PROVIDER {
+  return provider === XMAX_PROVIDER;
+}
+/**
+ * Origens que seguem o modelo do Webhook / n8n (URL da regra, todos os
+ * numeros, uma regra por evento, so lead pago de qualquer conexao).
+ */
+export const webhookFamilyProviders = [WEBHOOK_PROVIDER, XMAX_PROVIDER] as const;
+export type WebhookFamilyProvider = (typeof webhookFamilyProviders)[number];
+export function isWebhookFamilyProvider(
+  provider: string | null | undefined,
+): provider is WebhookFamilyProvider {
+  return (webhookFamilyProviders as readonly string[]).includes(provider ?? "");
+}
 export const webhookValueSources = ["received", "fixed"] as const;
 export const webhookValueSourceSchema = z.enum(webhookValueSources);
 export type WebhookValueSourceDto = z.infer<typeof webhookValueSourceSchema>;
+
+/**
+ * GoHighLevel (leitor automation-v2, oportunidade que muda de etapa): o valor
+ * do evento é SEMPRE o `lead_value` da oportunidade (em reais); não há valor
+ * fixo. Filtro opcional "Pipeline + etapa" da regra, escolhido numa lista que
+ * vem da API do GHL: a chamada de outra etapa é registrada como ignorada. A
+ * chamada traz `pipeline_id` e o NOME da etapa; o id da etapa fica guardado
+ * só para mostrar o nome atualizado quando ela for renomeada no GHL.
+ */
+export const ghlStageFilterSchema = z.object({
+  pipelineId: z.string().trim().min(1).max(255),
+  pipelineName: z.string().trim().min(1).max(255),
+  stageId: z.string().trim().min(1).max(255),
+  stageName: z.string().trim().min(1).max(255),
+});
+export type GhlStageFilterDto = z.infer<typeof ghlStageFilterSchema>;
+/** Lista de pipelines e etapas de uma localização (GHL, /opportunities/pipelines). */
+export const ghlPipelineOptionsSchema = z.object({
+  tokenConfigured: z.boolean(),
+  pipelines: z.array(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      stages: z.array(z.object({ id: z.string(), name: z.string() })),
+    }),
+  ),
+});
+export type GhlPipelineOptionsDto = z.infer<typeof ghlPipelineOptionsSchema>;
+export const ghlTokenUpdateInputSchema = z.object({
+  /** null = remove o token guardado. */
+  token: z.string().trim().min(20).max(512).nullable(),
+});
 
 /**
  * Fase 4a: eventos padrao que um postback da Payt pode virar. O evento vem do
@@ -223,6 +287,8 @@ export const providerConversionRuleOrigins = [
   "automation_webhook",
   // GoHighLevel: a ação Webhook de uma etapa do Workflow chama a URL do evento.
   "automation_gohighlevel",
+  // XMAX CRM: a automacao de uma etapa da oportunidade chama a URL da regra.
+  "automation_xmax",
 ] as const;
 export const providerConversionRuleOriginSchema = z.enum(
   providerConversionRuleOrigins,
@@ -612,15 +678,31 @@ const providerAutomationCreateSchema = z
     crossConnectionScope: z.boolean().optional(),
     // Webhook / n8n: de onde vem o valor dos eventos com valor (padrao "received").
     webhookValueSource: webhookValueSourceSchema.optional(),
+    // GoHighLevel (leitor automation-v2): o valor vem sempre do lead_value
+    // (a regra não pede valor) e o filtro "Pipeline + etapa" é opcional.
+    ghlOpportunityValue: z.literal(true).optional(),
+    ghlStage: ghlStageFilterSchema.optional(),
   })
   .superRefine((input, context) => {
     refineRuleScopeChannels(input, context);
-    if (isWebhookProvider(input.automationSource)) {
-      if (!(webhookEventNames as readonly string[]).includes(input.eventName)) {
+    if (isWebhookFamilyProvider(input.automationSource)) {
+      const xmax = isXmaxProvider(input.automationSource);
+      const allowed: readonly string[] = xmax
+        ? xmaxEventNames
+        : webhookEventNames;
+      if (!allowed.includes(input.eventName)) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Este evento nao pode ser enviado por webhook",
           path: ["eventName"],
+        });
+      }
+      // XMAX: o valor e sempre o fixo da regra (a XMAX nao manda valor).
+      if (xmax && input.webhookValueSource === "received") {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "A regra da XMAX usa sempre o valor fixo",
+          path: ["webhookValueSource"],
         });
       }
       if (input.scope !== "all_numbers") {
@@ -668,13 +750,22 @@ const providerAutomationCreateSchema = z
         });
       }
     }
+    // O valor da oportunidade só existe na regra com pipeline + etapa.
+    if (input.ghlOpportunityValue === true && !input.ghlStage) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "O valor da oportunidade exige o pipeline e a etapa",
+        path: ["ghlOpportunityValue"],
+      });
+    }
     if (!isSalesPlatformProvider(input.automationSource)) {
       refineEventValueFields(input, context, {
         valueOptional:
           isRoichatProvider(input.automationSource) ||
           // Webhook / n8n "valor recebido": o valor da regra e so reserva.
           (isWebhookProvider(input.automationSource) &&
-            (input.webhookValueSource ?? "received") === "received"),
+            (input.webhookValueSource ?? "received") === "received") ||
+          input.ghlOpportunityValue === true,
       });
       if (input.productFilterCodes && input.productFilterCodes.length > 0) {
         context.addIssue({
@@ -860,6 +951,8 @@ export const providerConversionRuleUpdateInputSchema = z
     crossConnectionScope: z.boolean().optional(),
     // Webhook / n8n: troca a origem do valor (valor recebido ou valor fixo).
     webhookValueSource: webhookValueSourceSchema.optional(),
+    // GoHighLevel: troca o filtro "Pipeline + etapa" (null limpa o filtro).
+    ghlStage: ghlStageFilterSchema.nullable().optional(),
   })
   .refine((input) => Object.keys(input).length > 0, {
     message: "Informe ao menos um campo para atualizar",
@@ -1117,6 +1210,10 @@ export const providerConversionRuleSchema = z.object({
   crossConnectionScope: z.boolean().optional(),
   // Webhook / n8n: origem do valor (ausente nas outras origens).
   webhookValueSource: webhookValueSourceSchema.optional(),
+  // GoHighLevel: filtro "Pipeline + etapa" (ausente nas outras origens).
+  ghlStage: ghlStageFilterSchema.nullable().optional(),
+  // GoHighLevel: true = regra no leitor de oportunidade (automation-v2), a única com filtro de etapa.
+  ghlOpportunityReader: z.boolean().optional(),
   // Somente "all_numbers" ativa: numeros cobertos cuja conexao nao esta em
   // producao ou cujo canal nao esta ativo, com o motivo. Opcional para
   // aceitar respostas anteriores ao campo (ausente = nenhum pendente).

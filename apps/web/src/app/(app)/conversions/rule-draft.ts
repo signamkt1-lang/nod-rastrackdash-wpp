@@ -1,6 +1,7 @@
 import type {
   ConversionEventNameDto,
   CurrencyCode,
+  GhlStageFilterDto,
   ProviderConversionRuleCapabilitiesDto,
   ProviderConversionRuleDto,
   ProviderConversionRuleOriginDto,
@@ -11,7 +12,11 @@ import {
   conversionEventRequiresValue,
 } from "@wpptrack/shared";
 import { eventLabel } from "../integrations/single-url/single-url-copy";
-import { webhookRuleForEvent } from "./webhook-view";
+import {
+  isWebhookFamilyOrigin,
+  webhookRuleForEvent,
+  webhookSourceOfOrigin,
+} from "./webhook-view";
 import {
   automationPlatformOf,
   contactMessageProviders,
@@ -86,7 +91,16 @@ export type RuleDraft = {
    * com o da regra como reserva; "fixed" = sempre o da regra).
    */
   webhookValueSource: WebhookValueSourceDto;
+  /** GoHighLevel: filtro opcional "Pipeline + etapa" (null = toda etapa). */
+  ghlStage: GhlStageFilterDto | null;
 };
+
+/** Eventos de uma regra do GoHighLevel sem o filtro de pipeline e etapa. */
+export const ghlPreviousReaderEvents: readonly ConversionEventNameDto[] = [
+  "QualifiedLead",
+  "Purchase",
+  "LeadSubmitted",
+];
 
 export type DraftContext = {
   numbers: readonly ConversionNumber[];
@@ -131,6 +145,7 @@ export function emptyRuleDraft(
     currency: "",
     productCodes: [],
     webhookValueSource: "received",
+    ghlStage: null,
     catalog: {
       name: "",
       productName: "",
@@ -302,7 +317,7 @@ export function scopeIssue(
   const providers = draftChannelProviders(draft, context.capabilities);
   if (chosen.some((number) => !providers.includes(number.provider))) {
     return draft.origin === "message_phrase" && draft.messageAuthorScope === "contact"
-      ? "Mensagens do contato só são lidas na Umbler. Escolha números da Umbler ou mude “Quem pode enviar”."
+      ? "Mensagens do contato só são lidas na Umbler e na Uazapi. Escolha números dessas conexões ou mude “Quem pode enviar”."
       : "Um dos números escolhidos ainda não funciona com esta origem.";
   }
   if (
@@ -339,7 +354,14 @@ function webhookPayload(
   if (definition.allowedEvents && !definition.allowedEvents.includes(eventName)) {
     return { ok: false, message: "Esta origem não reconhece o evento escolhido." };
   }
-  const existing = webhookRuleForEvent(context.webhookRules ?? [], eventName);
+  const source = webhookSourceOfOrigin(draft.origin);
+  // XMAX CRM: sempre o valor fixo da regra.
+  const valueSource = source === "xmax" ? "fixed" : draft.webhookValueSource;
+  const existing = webhookRuleForEvent(
+    context.webhookRules ?? [],
+    eventName,
+    source,
+  );
   if (existing) {
     return {
       ok: false,
@@ -353,11 +375,15 @@ function webhookPayload(
   }
   if (
     carries &&
-    draft.webhookValueSource === "fixed" &&
+    valueSource === "fixed" &&
     conversionEventRequiresValue(eventName) &&
     !cents
   ) {
-    return { ok: false, message: "Informe o ticket médio." };
+    return {
+      ok: false,
+      message:
+        source === "xmax" ? "Informe o valor da conversão." : "Informe o ticket médio.",
+    };
   }
   return {
     ok: true,
@@ -367,9 +393,9 @@ function webhookPayload(
       channelIds: [],
       mode: "observation",
       triggerType: "provider_automation",
-      automationSource: "webhook",
+      automationSource: source,
       eventName,
-      ...(carries ? { webhookValueSource: draft.webhookValueSource } : {}),
+      ...(carries ? { webhookValueSource: valueSource } : {}),
       ...(cents ? { defaultValueCents: cents } : {}),
       ...(cents && draft.currency ? { defaultCurrency: draft.currency } : {}),
     },
@@ -543,7 +569,7 @@ export function buildRulePayload(
   if (issue) return { ok: false, message: issue };
 
   // Webhook / n8n: sem conexão no pedido (a API escolhe a âncora).
-  if (draft.origin === "automation_webhook") {
+  if (isWebhookFamilyOrigin(draft.origin)) {
     return webhookPayload(draft, draft.eventName, name, context);
   }
 
@@ -632,7 +658,26 @@ export function buildRulePayload(
     // GoHighLevel: same model as Unnichat (URL per rule/event, the Workflow's
     // location tells the number).
     case "automation_gohighlevel": {
-      const values = valueFields({ ...draft, eventName }, false);
+      // GoHighLevel: a regra que escolheu pipeline + etapa lê a oportunidade
+      // (valor = lead_value; o valor da regra é só reserva opcional; qualquer
+      // evento). Sem o filtro a regra fica no leitor anterior: Lead, Lead
+      // qualificado ou compra, com o valor fixo.
+      // Umbler e Unnichat caem neste case: o filtro e a trava de evento são
+      // só do GoHighLevel.
+      const isGhl = draft.origin === "automation_gohighlevel";
+      const opportunity = isGhl && draft.ghlStage !== null;
+      if (
+        isGhl &&
+        !opportunity &&
+        !ghlPreviousReaderEvents.includes(eventName)
+      ) {
+        return {
+          ok: false,
+          message:
+            "Para este evento, escolha o pipeline e a etapa. Sem etapa, a regra envia só Lead recebido, lead qualificado ou compra.",
+        };
+      }
+      const values = valueFields({ ...draft, eventName }, opportunity);
       if (!values.ok) return values;
       return {
         ok: true,
@@ -641,6 +686,10 @@ export function buildRulePayload(
           triggerType: "provider_automation",
           eventName,
           ...values.value,
+          ...(opportunity && conversionEventCarriesValue(eventName)
+            ? { ghlOpportunityValue: true }
+            : {}),
+          ...(opportunity ? { ghlStage: draft.ghlStage } : {}),
           ...(draft.scope === "all_numbers" && draft.crossConnection
             ? { crossConnectionScope: true }
             : {}),

@@ -52,7 +52,7 @@ Leia **nesta ordem** antes de propor qualquer comando:
 
 Atualizar uma instância que já está no ar é **redeploy**, não instalação. Antes de propor qualquer passo:
 
-1. Siga [`docs/setup/update.md`](setup/update.md). Se algum passo pedir banco novo, segredo novo, administrador novo ou licença nova, **pare**: isso é instalação e apagaria o que está rodando.
+1. Siga [`docs/setup/update.md`](setup/update.md). Se algum passo pedir banco novo, segredo novo, administrador novo ou licença nova, **pare**: isso é instalação e apagaria o que está rodando. Se o deploy usa um **fork com mudanças próprias** do aluno, siga antes [Atualizar um fork personalizado](#atualizar-um-fork-personalizado).
 2. Leia o que mudou desde a versão instalada:
    - a linha de notas de atualização no topo de `[Unreleased]` (ou da versão mais recente) do [`CHANGELOG.md`](../CHANGELOG.md);
    - o guia de [`docs/releases/unreleased.json`](releases/unreleased.json) (ou da Release), com backup, migrations, variáveis, preservação de customizações, verificação e recuperação.
@@ -69,6 +69,7 @@ Atualizar uma instância que já está no ar é **redeploy**, não instalação.
    **App Secret do Meta WhatsApp (Cloud API), 1.3.2 ou superior:** o App ID e o App Secret do app Meta ficam **no painel, em cada conexão** (Integrações → abrir o cartão da conexão Meta Cloud → "App do Meta desta conexão"). Vale o segredo da conexão; sem ele, o `META_APP_SECRET` da API serve só de reserva. Quando o aluno usa mais de um app Meta (por exemplo, uma agência com um app por cliente), oriente a preencher App ID e App Secret em **todas** as conexões no painel e a deixar `META_APP_SECRET` vazia no Dokploy; não peça para colocar o segredo na variável de ambiente. Com um único app, a variável continua funcionando e nada precisa mudar. O aluno digita o segredo direto no painel: nunca peça que ele cole o segredo no chat e nunca use o segredo da PalmUP. Não troque a `INBOUND_WEBHOOK_ENCRYPTION_KEY` de uma instalação no ar: os segredos salvos nas conexões deixariam de ser lidos. Detalhe em `docs/setup/whatsapp-providers.md` e `docs/setup/environment.md`.
 
    **Meta: token inválido e previews sem consulta repetida (após a 1.8.2):** quando a Meta responde token inválido/expirado (190/102), a API pausa só a sincronização de relatórios daquela conta (`MetaReportingAccount.reportingSyncBlockedAt`) e o painel pede para **reconectar** a conta Meta; conversões (CAPI) e roteamento de leads não são afetados. Reconectar ou revalidar limpa a pausa. Criativos que a Meta devolveu sem preview ficam marcados em `MetaAd.previewMissUntil` (ausente: 7 dias; falha: 24 h) e não são pedidos de novo antes disso; previews já salvos nunca são buscados de novo. Se o aluno reclamar de "conta pausada", oriente a reconectar a Meta em Integrações; não tente "forçar" o sync nem religue `META_VIDEO_THUMBNAILS_ENABLED` (consome o limite de chamadas do app compartilhado).
+   **Meta: erro real, reconexão e aviso de acesso (próxima versão, porte do SaaS #342):** a conta e a BM com erro mostram o texto da Meta e um bloco "Detalhes técnicos" (código/subcódigo, etapa, fbtrace_id); o mesmo detalhe fica em `syncErrorDetail`, `validationErrorDetail` e no IntegrationLog (`providerErrorCode`, `providerRequestId`, `responseSummary.metaErrors`). Ao ajudar o aluno, leia esse texto e esse código antes de sugerir qualquer coisa; não peça token nem o fbtrace_id completo no chat se não for para abrir chamado na Meta. Trocar token ou entrar de novo pelo login PalmUP não derruba mais as BMs: só as contas que o novo login não lê ficam "sem acesso" e o painel avisa quando o usuário do Facebook é outro (oriente a reconectar com o mesmo usuário ou pedir acesso no Gerenciador de Negócios). "Testar" só derruba a BM quando `/me` confirma 190/102; aviso "Nada foi alterado" é limite ou instabilidade da Meta, basta testar de novo depois. O aviso dos 90 dias (`data_access_expires_at`, via `debug_token`) aparece só no painel, 7 dias antes, e diz que relatórios, métricas e conversões continuam; não trate como queda. Migration aditiva `20261207090000_meta_connection_stability`, sem variável nova. Não mexa no caminho do ctwa_clid/CAPI por causa desses avisos.
    **App central da agência (Meta Cloud), depois da 1.8.0:** quando o aluno é uma agência com vários clientes no Meta WhatsApp (Cloud API), recomende **um único app Meta da agência** em vez de um app por cliente. O cliente compartilha a WABA com o BM da agência como parceiro; a agência assina o campo `messages` uma vez no app, põe `META_APP_ID` e `META_APP_SECRET` do app central no env da API (ou salva o mesmo par em "App do Meta desta conexão" em cada conexão) e dá a um usuário do sistema acesso a cada WABA. Em cada conexão: cartão → "Inscrição do app na sua WABA" → "App central da agência" → WABA ID + token do usuário do sistema + token de verificação da conexão → "Inscrever com a URL desta conexão". Confirme pelo quadro "Para onde a Meta entrega" ("As mensagens desta WABA chegam nesta conexão."). **Nunca** peça o App Secret, o token do usuário do sistema nem o token de verificação no chat: eles vão no env da API ou nos campos do painel. Guia: `docs/setup/whatsapp-providers.md`, seção "App central da agência".
 
 4. Se houver migration, peça um **backup do PostgreSQL antes** do redeploy. As migrations rodam sozinhas no boot da API.
@@ -85,6 +86,32 @@ Se a mudança pedida pelo aluno não for uma atualização (trocar uma variável
 - o guia da integração afetada.
 
 Sem isso, a IA do aluno não tem como orientá-lo.
+
+## Atualizar um fork personalizado
+
+Quando o aluno tem um fork com mudanças próprias (layout, cores, textos, logo, telas) e pede para atualizar, o objetivo é **trazer o código novo sem perder nada dele**. Siga esta ordem e não pule a confirmação.
+
+1. **Leia antes de mexer.** Confirme o repositório do aluno (`origin`, o fork) e adicione o oficial como `upstream` (`https://github.com/samoskito/nod-rastrackdash-wpp.git`). Busque os dois (`git fetch origin upstream`).
+2. **Mostre ao aluno, em português simples, duas listas:**
+   - o que **ele** personalizou: os commits e arquivos do fork que não existem na `upstream/main` (`git log upstream/main..origin/main`, `git diff --stat upstream/main...origin/main`);
+   - o que a **versão nova** traz: as notas do `CHANGELOG.md` e de `docs/releases/` desde a versão instalada, incluindo migrations e variáveis novas.
+
+   Avise quais arquivos foram mexidos pelos dois lados (provável conflito). Peça a confirmação antes de seguir.
+3. **Proteja.** Crie e envie uma branch de cópia no fork antes de qualquer merge (`backup/antes-da-atualizacao`, ou com a data). Lembre o aluno do backup do PostgreSQL.
+4. **Junte com merge, nunca com rebase.** Numa branch de trabalho (`atualizacao/<versao>`), faça `git merge upstream/main`. Nunca use `git push --force`, `git reset --hard` na `main` do fork, nem o "Discard commits" do GitHub.
+5. **Resolva os conflitos preservando os dois lados:**
+   - **Visual e textos do aluno** (CSS, cores, logos, textos de tela, componentes que ele mudou): mantenha a versão do aluno e aplique por cima a mudança funcional nova da upstream no mesmo arquivo (ex.: um botão novo entra com o estilo do aluno).
+   - **Lógica, API, schemas compartilhados, parsers, licença, auth e o que `docs/CUSTOMIZATION.md` marca como PALMUP-CORE:** fique com a upstream. Se o aluno mexeu nisso, mostre o que vai ser substituído e peça confirmação.
+   - **Migrations** (`apps/api/prisma/migrations`): sempre as da upstream, inteiras. Nunca edite, renomeie nem apague migration.
+   - **`pnpm-lock.yaml`:** fique com o da upstream e rode `pnpm install` para regenerar.
+   - **Rodapé `RastrackDash · powered by PalmUP`:** precisa continuar existindo depois do merge.
+   - Na dúvida sobre um trecho, pare e pergunte ao aluno, mostrando as duas versões.
+6. **Confira antes de enviar:** `pnpm install`, build do pacote compartilhado (`pnpm --filter "./packages/shared" build`), typecheck da API e do web, e os testes que o projeto já tem. Se algo falhar por causa do merge, corrija mantendo as regras acima; não desligue testes.
+7. **Envie para o fork** com um PR da branch de trabalho para a `main` do fork, ou com push normal (sem force) depois da confirmação do aluno. Depois siga `docs/setup/update.md` a partir do Passo 2 (variáveis novas, redeploy da API, deploy do web, verificação).
+8. **Avise sobre o selo de versão:** com commits próprios, o painel mostra "desconhecido". Isso é esperado.
+9. **Se algo quebrar depois do deploy:** volte o deploy para a branch de cópia e consulte a seção de recuperação das notas da versão. Não reinstale.
+
+O aluno pode pedir com o prompt pronto de `docs/setup/update.md` (seção "Fork com personalizações").
 
 ## Prompt de partida (aluno cola na IA)
 

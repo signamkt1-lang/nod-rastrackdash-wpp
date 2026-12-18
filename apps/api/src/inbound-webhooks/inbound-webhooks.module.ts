@@ -1,5 +1,7 @@
 import { BullModule } from "@nestjs/bullmq";
 import { forwardRef, Module } from "@nestjs/common";
+import { LeadsModule } from "../leads/leads.module";
+import { AdLeadWithoutClickService } from "./ad-lead-without-click.service";
 import { AuthModule } from "../auth/auth.module";
 import { PrismaModule } from "../common/prisma/prisma.module";
 import {
@@ -54,6 +56,7 @@ import { WhatsappProvidersModule } from "../integrations/whatsapp-providers/what
     RuntimeModule,
     ConversionRulesModule,
     WorkspacesModule,
+    LeadsModule,
     forwardRef(() => WhatsappProvidersModule),
     BullModule.registerQueue({
       name: INBOUND_WEBHOOK_QUEUE,
@@ -73,6 +76,7 @@ import { WhatsappProvidersModule } from "../integrations/whatsapp-providers/what
     ProviderRuleBlockedReprocessController,
   ],
   providers: [
+    AdLeadWithoutClickService,
     BackofficeIntegrationEventsService,
     GhlPipelinesAdapter,
     GoHighLevelPipelinesService,

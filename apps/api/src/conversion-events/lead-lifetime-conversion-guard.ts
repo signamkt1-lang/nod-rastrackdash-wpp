@@ -41,6 +41,13 @@ export const LEAD_CONVERTED_ON_ANOTHER_NUMBER =
   "lead_already_converted_other_number";
 export const LEAD_CONVERTED_BY_ANOTHER_SOURCE =
   "lead_already_converted_other_source";
+/**
+ * Personalização SIGNA (fork): a pessoa clica no anúncio e manda várias
+ * mensagens seguidas; o WhatsApp repete o mesmo ctwa_clid em cada uma. Na
+ * mesma entrada (mesmo número, caminho ctwa_entry) o mesmo clique já enviado
+ * não vira outro LeadSubmitted. Clique novo (outro ctwa_clid) continua valendo.
+ */
+export const LEAD_CONVERTED_SAME_CLICK = "lead_already_converted_same_click";
 
 /**
  * "manual": conversion registered by an owner/admin on the lead detail
@@ -254,7 +261,8 @@ export type PriorLeadConversion = {
   conversionEventLogId: string;
   reasonCode:
     | typeof LEAD_CONVERTED_ON_ANOTHER_NUMBER
-    | typeof LEAD_CONVERTED_BY_ANOTHER_SOURCE;
+    | typeof LEAD_CONVERTED_BY_ANOTHER_SOURCE
+    | typeof LEAD_CONVERTED_SAME_CLICK;
 };
 
 /**
@@ -278,6 +286,8 @@ export async function findPriorLeadLifetimeConversion(
     includeAutoLead?: boolean;
     /** 1.3.1 (Reenviar recusados): the resent log itself never counts. */
     excludeLogId?: string;
+    /** Personalização SIGNA: clique desta entrada (LEAD_CONVERTED_SAME_CLICK). */
+    ctwaClid?: string | null;
   },
 ): Promise<PriorLeadConversion | null> {
   if (!isLeadLifetimeEvent(input.eventName)) return null;
@@ -354,6 +364,7 @@ export const COVERED_LOG_SELECT = {
   sourcePayload: true,
   metaConversionDestinationId: true,
   status: true,
+  ctwaClid: true,
 } as const;
 
 export type CoveredLog = {
@@ -363,6 +374,7 @@ export type CoveredLog = {
   sourcePayload: Prisma.JsonValue | null;
   metaConversionDestinationId: string | null;
   status?: string | null;
+  ctwaClid?: string | null;
 };
 
 /** Pure decision over already-loaded covered logs of one identity+event. */
@@ -373,6 +385,7 @@ export function pickPriorLeadLifetimeConversion(
     channelId: string | null;
     pipeline: LeadConversionPipeline;
     ownDedupeKey: string | null;
+    ctwaClid?: string | null;
   },
 ): PriorLeadConversion | null {
   if (
@@ -414,7 +427,19 @@ export function pickPriorLeadLifetimeConversion(
       };
     const otherNumber = channelOf(log.sourcePayload) !== input.channelId;
     const otherPipeline = logPipeline !== input.pipeline;
-    if (!otherNumber && !otherPipeline) continue;
+    if (!otherNumber && !otherPipeline) {
+      const click = input.ctwaClid?.trim();
+      if (
+        input.pipeline === "ctwa_entry" &&
+        click &&
+        log.ctwaClid?.trim() === click
+      )
+        return {
+          conversionEventLogId: log.id,
+          reasonCode: LEAD_CONVERTED_SAME_CLICK,
+        };
+      continue;
+    }
     return {
       conversionEventLogId: log.id,
       reasonCode: otherNumber
@@ -437,6 +462,8 @@ export async function guardLeadLifetimeConversion(
     pipeline: LeadConversionPipeline;
     ownDedupeKey: string | null;
     includeAutoLead?: boolean;
+    /** Personalização SIGNA: clique desta entrada (LEAD_CONVERTED_SAME_CLICK). */
+    ctwaClid?: string | null;
   },
 ): Promise<PriorLeadConversion | null> {
   if (!isLeadLifetimeEvent(input.eventName)) return null;

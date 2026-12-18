@@ -35,6 +35,7 @@ import {
   isLeadLifetimeEvent,
   LEAD_CONVERTED_BY_ANOTHER_SOURCE,
   LEAD_CONVERTED_ON_ANOTHER_NUMBER,
+  LEAD_CONVERTED_SAME_CLICK,
   type LeadConversionPipeline,
 } from "./lead-lifetime-conversion-guard";
 import {
@@ -293,6 +294,7 @@ type InitialStatus = {
     | "MetaEventTimeExpired"
     | typeof LEAD_CONVERTED_ON_ANOTHER_NUMBER
     | typeof LEAD_CONVERTED_BY_ANOTHER_SOURCE
+    | typeof LEAD_CONVERTED_SAME_CLICK
     | typeof LEAD_SUBMITTED_DEFERRED_TO_RULE
     // Caller-provided not_eligible reason (notEligibleReason).
     | (string & {})
@@ -964,6 +966,7 @@ export class ConversionEventsService {
           pipeline: input.leadLifetimeGuard.pipeline,
           ownDedupeKey: input.dedupeKey,
           includeAutoLead: leadSubmittedRuleOverrideEnabled(this.env),
+          ctwaClid: input.ctwaClid ?? null,
         },
       );
       // nod: a concurrent writer of the SAME record (same dedupeKey, e.g. the
@@ -1015,7 +1018,9 @@ export class ConversionEventsService {
           errorMessage:
             lifetimeDuplicate.reasonCode === LEAD_CONVERTED_ON_ANOTHER_NUMBER
               ? "Lead já convertido por outro número para este pixel: entrada registrada como origem, não enviada à Meta"
-              : "Lead já convertido por outra regra ou pela entrada do anúncio para este pixel: registrado como origem, não enviado à Meta",
+              : lifetimeDuplicate.reasonCode === LEAD_CONVERTED_SAME_CLICK
+                ? "Nova mensagem do mesmo clique no anúncio: o Lead deste clique já foi enviado, esta não foi enviada à Meta"
+                : "Lead já convertido por outra regra ou pela entrada do anúncio para este pixel: registrado como origem, não enviado à Meta",
         }
       : deferredToRule
         ? {

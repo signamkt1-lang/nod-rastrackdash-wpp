@@ -14,6 +14,7 @@ import { ConversionEventsService } from "../../src/conversion-events/conversion-
 import {
   LEAD_CONVERTED_BY_ANOTHER_SOURCE,
   LEAD_CONVERTED_ON_ANOTHER_NUMBER,
+  LEAD_CONVERTED_SAME_CLICK,
 } from "../../src/conversion-events/lead-lifetime-conversion-guard";
 import { ProviderConversionDecisionEngine } from "../../src/conversion-rules/provider-conversion-decision.engine";
 import { partitionAlreadyConverted } from "../../src/conversion-rules/provider-rule-blocked-reprocess";
@@ -419,6 +420,8 @@ function createStore(
     /** Porte do SaaS #155: what resolveLeadSubmittedRuleOverride answered. */
     deferToProviderRule?: { ruleIds: string[] } | null;
     occurredAt?: Date;
+    /** Personalização SIGNA: outro clique no anúncio (padrão: o do lead). */
+    ctwaClid?: string;
   }) =>
     conversions.recordExternalConversion({
       deferToProviderRule: input.deferToProviderRule ?? null,
@@ -438,7 +441,7 @@ function createStore(
       campaignId: "campaign_1",
       adSetId: "adset_1",
       adId: input.lead.adId,
-      ctwaClid: `ctwa_${input.lead.id}`,
+      ctwaClid: input.ctwaClid ?? `ctwa_${input.lead.id}`,
       eventOccurredAt: input.occurredAt ?? recent(60),
       sourcePayload: {
         provider: input.provider ?? "uazapi",
@@ -735,9 +738,22 @@ describe("once-per-lead conversions: CTWA entry LeadSubmitted", () => {
     await expect(
       store.recordEntry({ eventKey: "msg_a", channelId: "channel_n1", lead: leadA }),
     ).resolves.toMatchObject({ conversionEventLogId: store.logs[0].id });
-    // A new entry event on the same number is decided as before (sent).
+    // Personalização SIGNA: another message of the SAME click on the same
+    // number is recorded but not sent again (was "created" upstream).
     await expect(
       store.recordEntry({ eventKey: "msg_a2", channelId: "channel_n1", lead: leadA }),
+    ).resolves.toMatchObject({
+      status: "duplicate",
+      duplicateReasonCode: LEAD_CONVERTED_SAME_CLICK,
+    });
+    // A new click (another ad) on the same number is still sent.
+    await expect(
+      store.recordEntry({
+        eventKey: "msg_a3",
+        channelId: "channel_n1",
+        lead: leadA,
+        ctwaClid: "ctwa_new_click",
+      }),
     ).resolves.toMatchObject({ status: "created" });
   });
 

@@ -1,4 +1,5 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
+import { AdLeadWithoutClickService } from "./ad-lead-without-click.service";
 import { Prisma } from "@prisma/client";
 import type { InboundWebhookJobPayload } from "../common/queue/queue.constants";
 import {
@@ -177,6 +178,10 @@ export class InboundWebhookObservationService {
     private readonly providerConversions: ProviderConversionObservationService,
     @Inject(InboundWebhookProductionQueueService)
     private readonly productionQueue: InboundWebhookProductionQueueService,
+    // Personalização SIGNA: lead de anúncio sem ctwa_clid (só painel).
+    @Optional()
+    @Inject(AdLeadWithoutClickService)
+    private readonly adLeadsWithoutClick?: AdLeadWithoutClickService,
   ) {}
 
   async processDelivery(
@@ -314,6 +319,7 @@ export class InboundWebhookObservationService {
       delivery,
       persisted.routableChannelIds,
     );
+    await this.recordAdLeadsWithoutClick(delivery, result);
     await this.prepareProviderConversions(
       delivery,
       result,
@@ -1035,6 +1041,21 @@ export class InboundWebhookObservationService {
         status: delivery.connection.parserRelease.status,
       },
     };
+  }
+
+  /** Personalização SIGNA: nunca derruba o processamento da entrega. */
+  private async recordAdLeadsWithoutClick(
+    delivery: LoadedDelivery,
+    result: InboundWebhookParserResult,
+  ): Promise<void> {
+    if (!this.adLeadsWithoutClick) return;
+    try {
+      await this.adLeadsWithoutClick.recordDelivery(delivery, result);
+    } catch {
+      this.logger.warn(
+        `Ad lead without ctwa_clid deferred for delivery ${delivery.id}`,
+      );
+    }
   }
 
   private async prepareProductionDelivery(

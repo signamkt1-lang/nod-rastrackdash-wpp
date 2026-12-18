@@ -1,5 +1,6 @@
 import { BullModule } from "@nestjs/bullmq";
 import { forwardRef, Module } from "@nestjs/common";
+import { AdLeadWithoutClickService } from "./ad-lead-without-click.service";
 import { AuthModule } from "../auth/auth.module";
 import { PrismaModule } from "../common/prisma/prisma.module";
 import {
@@ -73,6 +74,7 @@ import { WhatsappProvidersModule } from "../integrations/whatsapp-providers/what
     ProviderRuleBlockedReprocessController,
   ],
   providers: [
+    AdLeadWithoutClickService,
     BackofficeIntegrationEventsService,
     GhlPipelinesAdapter,
     GoHighLevelPipelinesService,

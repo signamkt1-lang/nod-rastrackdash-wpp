@@ -174,6 +174,9 @@ export function executionReasonLabel(reasonCode: string | null): string {
       "Lead já convertido por outro número: nada novo enviado à Meta",
     lead_already_converted_other_source:
       "Lead já convertido pela entrada do anúncio ou manualmente: nada novo enviado à Meta",
+    // Personalização SIGNA: mais uma mensagem do mesmo clique no anúncio.
+    lead_already_converted_same_click:
+      "Mesmo clique no anúncio: o Lead já foi enviado, nada novo enviado à Meta",
     lead_submitted_deferred_to_rule:
       "Lead recebido adiado: será enviado pela regra",
     purchase_registered_manually: "Compra já registrada manualmente",

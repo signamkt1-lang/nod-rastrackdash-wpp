@@ -58,3 +58,37 @@ do deploy; as anteriores não são reprocessadas.
 **Ao atualizar da PalmUP:** se houver conflito nos dois arquivos alterados,
 mantenha a versão da PalmUP e reaplique as poucas linhas marcadas com
 "Personalização SIGNA". Rode o teste acima.
+
+## Um LeadSubmitted por clique no anúncio (18/12/2026)
+
+**Problema:** quem clica no anúncio e manda várias mensagens seguidas recebe o
+mesmo `ctwa_clid` em cada uma. O produto oficial só evita repetir o Lead quando
+ele vem de outro número ou de outra regra; no mesmo número cada mensagem virava
+um LeadSubmitted enviado à Meta (no cliente da advocacia, 4 envios a mais em 93
+num dia e meio).
+
+**O que mudou:**
+
+- `apps/api/src/conversion-events/lead-lifetime-conversion-guard.ts`: novo
+  motivo `lead_already_converted_same_click`. Na entrada do anúncio
+  (`ctwa_entry`), no mesmo número e pixel, um registro anterior com o mesmo
+  `ctwa_clid` bloqueia o novo. Clique novo (outro anúncio) continua sendo
+  enviado. Os outros caminhos (regras, manual, diagnóstico) não passam o clique
+  e ficam como antes.
+- `apps/api/src/conversion-events/conversion-events.service.ts`: passa o
+  `ctwaClid` para a trava e mostra o motivo em Eventos Meta.
+- `apps/web/src/app/(app)/settings/provider-conversion-labels.ts`: texto do
+  motivo.
+- Testes: `apps/api/test/conversion-events/lead-same-click.test.ts` e o caso
+  "keeps the historical per-connection entry semantics on the same number" de
+  `apps/api/test/fase6-envio-meta/provider-conversion-cross-number-dedupe.test.ts`,
+  que agora espera o bloqueio do mesmo clique.
+
+A mensagem repetida continua registrada (não elegível) e conta como conversa
+nos relatórios, como os outros bloqueios dessa trava; só não vai para a Meta.
+Sem migration e sem variável nova. Os envios repetidos feitos antes do deploy
+não são desfeitos.
+
+**Ao atualizar da PalmUP:** é o trecho com mais chance de conflito
+(`lead-lifetime-conversion-guard.ts`). Reaplique as linhas marcadas com
+"Personalização SIGNA" e rode os dois testes acima.

@@ -7,7 +7,6 @@ import {
   normalizePhoneIdentity,
 } from "../common/phone/phone-identity";
 import { parseInboundWebhooksConfig } from "../config/deployment-config";
-import { LeadsService } from "../leads/leads.service";
 import {
   inboundParserProductionEligible,
   metaCloudSigningConfigured,
@@ -39,6 +38,15 @@ export const AD_LEAD_WITHOUT_CLICK_PROVIDERS: InboundWebhookProvider[] = [
   "gupshup",
 ];
 
+/** Mesmo formato do LeadsService.formatPhone (lá é privado). */
+export function formatPhoneDisplay(normalized: string): string {
+  if (!normalized.startsWith("55") || normalized.length < 12) {
+    return `+${normalized}`;
+  }
+  const subscriber = normalized.slice(4);
+  return `+55 ${normalized.slice(2, 4)} ${subscriber.slice(0, -4)}-${subscriber.slice(-4)}`;
+}
+
 export type AdLeadWithoutClickResult = {
   candidates: number;
   created: number;
@@ -52,7 +60,6 @@ export class AdLeadWithoutClickService {
 
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
-    @Inject(LeadsService) private readonly leads: LeadsService,
     @Inject(RUNTIME_ENV) private readonly env: RuntimeEnv,
   ) {}
 
@@ -160,26 +167,31 @@ export class AdLeadWithoutClickService {
       });
 
       try {
-        const lead = await this.leads.upsertFromWhatsappWebhook({
-          workspaceId: event.workspaceId,
-          whatsappInstanceId: event.channel.whatsappInstanceId ?? undefined,
-          name: parsed.contact.name ?? undefined,
-          phone,
-          source: event.provider,
-          preserveExistingSource: true,
-          preserveEarliestFirstMessageAt: true,
-          campaignId: ad?.campaignId ?? undefined,
-          adSetId: ad?.adSetId ?? undefined,
-          adId,
-          // Sem ctwaClid de propósito: é o que impede qualquer envio à Meta.
-          ctwaSourceUrl: parsed.ad?.sourceUrl ?? undefined,
-          ctwaThumbnailUrl: parsed.ad?.thumbnailUrl ?? undefined,
-          occurredAt: event.occurredAt,
-          firstMessageAt: event.occurredAt,
-          lastMessageAt: event.occurredAt,
+        // Só cria (nunca atualiza): se o caminho normal criar o lead ao mesmo
+        // tempo, a chave única (workspace + telefone) recusa este e o dele fica.
+        await this.prisma.lead.create({
+          data: {
+            workspaceId: event.workspaceId,
+            whatsappInstanceId: event.channel.whatsappInstanceId ?? null,
+            name: parsed.contact.name ?? null,
+            phoneDisplay: formatPhoneDisplay(phone),
+            phoneHash,
+            status: "active",
+            source: event.provider,
+            labels: [],
+            campaignId: ad?.campaignId ?? null,
+            adSetId: ad?.adSetId ?? null,
+            adId,
+            // Sem ctwaClid de propósito: é o que impede qualquer envio à Meta.
+            ctwaClid: null,
+            ctwaSourceUrl: parsed.ad?.sourceUrl ?? null,
+            ctwaThumbnailUrl: parsed.ad?.thumbnailUrl ?? null,
+            firstMessageAt: event.occurredAt,
+            lastMessageAt: event.occurredAt,
+          },
+          select: { id: true },
         });
-        if (lead) outcome.created += 1;
-        else outcome.skipped += 1;
+        outcome.created += 1;
       } catch (error) {
         if (
           error instanceof Prisma.PrismaClientKnownRequestError &&

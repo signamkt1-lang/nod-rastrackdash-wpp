@@ -7,7 +7,11 @@ vi.mock("../../src/config/deployment-config", () => ({
   }),
 }));
 
-import { AdLeadWithoutClickService } from "../../src/inbound-webhooks/ad-lead-without-click.service";
+import { Prisma } from "@prisma/client";
+import {
+  AdLeadWithoutClickService,
+  formatPhoneDisplay,
+} from "../../src/inbound-webhooks/ad-lead-without-click.service";
 import { parseMetaCloudV1Webhook } from "../../src/inbound-webhooks/providers/meta-cloud/meta-cloud-v1.parser";
 import { ProviderConversionPaidLeadResolver } from "../../src/conversion-rules/provider-conversion-paid-lead-resolver.service";
 
@@ -91,6 +95,7 @@ function harness(input: {
   result: ReturnType<typeof parseMetaCloudV1Webhook>;
   rows: unknown[];
   existingLead?: boolean;
+  createConflict?: boolean;
   env?: Record<string, string>;
 }) {
   const upserts: Array<Record<string, unknown>> = [];
@@ -99,6 +104,16 @@ function harness(input: {
     inboundWebhookEvent: { findMany },
     lead: {
       findUnique: vi.fn(async () => (input.existingLead ? { id: "lead-0" } : null)),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        if (input.createConflict) {
+          throw new Prisma.PrismaClientKnownRequestError("unique", {
+            code: "P2002",
+            clientVersion: "test",
+          });
+        }
+        upserts.push(data);
+        return { id: "lead-1" };
+      }),
     },
     metaAd: {
       findFirst: vi.fn(async () => ({ campaignId: "camp-1", adSetId: "set-1" })),
@@ -109,15 +124,8 @@ function harness(input: {
       }),
     },
   };
-  const leads = {
-    upsertFromWhatsappWebhook: vi.fn(async (data: Record<string, unknown>) => {
-      upserts.push(data);
-      return { id: "lead-1" };
-    }),
-  };
   const service = new AdLeadWithoutClickService(
     prisma as never,
-    leads as never,
     (input.env ?? {}) as never,
   );
   const run = () =>
@@ -158,14 +166,14 @@ describe("AdLeadWithoutClickService (lead de anúncio sem ctwa_clid)", () => {
     expect(h.upserts).toHaveLength(1);
     expect(h.upserts[0]).toMatchObject({
       workspaceId: "ws-1",
-      phone: "351912345678",
+      phoneDisplay: "+351912345678",
       name: "Cliente Europa",
+      ctwaClid: null,
       source: "meta_cloud",
       adId: AD_ID,
       campaignId: "camp-1",
       adSetId: "set-1",
     });
-    expect(h.upserts[0]).not.toHaveProperty("ctwaClid");
     expect(h.prisma.conversionEventLog.create).not.toHaveBeenCalled();
   });
 
@@ -179,6 +187,21 @@ describe("AdLeadWithoutClickService (lead de anúncio sem ctwa_clid)", () => {
 
     await expect(h.run()).resolves.toMatchObject({ created: 0, existing: 1 });
     expect(h.upserts).toHaveLength(0);
+  });
+
+  it("se o caminho normal criou o lead ao mesmo tempo, o dele fica", async () => {
+    const result = parseMetaCloudV1Webhook(payload(euReferral));
+    const h = harness({
+      result,
+      rows: [eventRow(result.events[0]!)],
+      createConflict: true,
+    });
+
+    await expect(h.run()).resolves.toMatchObject({ created: 0, existing: 1 });
+  });
+
+  it("formata telefone do Brasil como o painel", () => {
+    expect(formatPhoneDisplay("5511943939888")).toBe("+55 11 94393-9888");
   });
 
   it("ignora mensagem sem anúncio", async () => {

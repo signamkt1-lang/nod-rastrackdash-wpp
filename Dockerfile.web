@@ -93,6 +93,9 @@ RUN sed -i \
     -e 's|>Diagnóstico<|>Tempo real<|' \
     -e 's|>Logs auditáveis<|>Leads e vendas atualizados<|' \
     apps/web/src/app/login/page.tsx
+# SIGNA: item "Direct e Messenger" no menu lateral (leva ao serviço de Direct/Messenger, mesmo login).
+ARG DM_URL=https://dm.rastrack.signamarketing.com.br
+RUN node signa/patch-dm-menu.cjs
 RUN pnpm --filter @wpptrack/shared build
 RUN pnpm --filter @wpptrack/web build
 

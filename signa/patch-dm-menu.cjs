@@ -10,7 +10,19 @@ const raw = fs.readFileSync(file, 'utf8');
 const eol = raw.includes('\r\n') ? '\r\n' : '\n'; // no Windows o checkout pode vir com CRLF
 let src = raw.replace(/\r\n/g, '\n');
 
+// 1) O grupo "Operação" do RastrackDash é só WhatsApp: deixa isso escrito no menu.
+const opAnchor = 'label: "Operação",\n    ids: ["overview"';
+if (src.includes(opAnchor)) {
+  src = src.replace(opAnchor, 'label: "WhatsApp",\n    ids: ["overview"');
+  console.log('[SIGNA] grupo Operação renomeado para WhatsApp');
+} else if (!src.includes('label: "WhatsApp",')) {
+  console.warn('[SIGNA] AVISO: grupo Operação NAO renomeado (app-shell.tsx mudou nesta versao).');
+}
+const save = () => fs.writeFileSync(file, eol === '\n' ? src : src.replace(/\n/g, eol));
+
+// 2) Item Direct e Messenger.
 if (src.includes('data-signa-dm')) {
+  save();
   console.log('[SIGNA] menu Direct e Messenger já estava aplicado');
   process.exit(0);
 }
@@ -18,6 +30,7 @@ if (src.includes('data-signa-dm')) {
 const anchor = '          ))}\n        </div>\n\n        {workspace?.platformRole ? (';
 if (!src.includes(anchor)) {
   console.warn('[SIGNA] AVISO: menu Direct e Messenger NAO aplicado (app-shell.tsx mudou nesta versao). Revisar signa/patch-dm-menu.cjs.');
+  save();
   process.exit(0);
 }
 
@@ -38,5 +51,5 @@ const block = `          ))}
         {workspace?.platformRole ? (`;
 
 src = src.replace(anchor, block);
-fs.writeFileSync(file, eol === '\n' ? src : src.replace(/\n/g, eol));
+save();
 console.log(`[SIGNA] menu Direct e Messenger aplicado -> ${url}`);
